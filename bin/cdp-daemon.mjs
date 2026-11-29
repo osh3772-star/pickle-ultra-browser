@@ -7,6 +7,24 @@
 // This daemon speaks CDP directly over the browser WebSocket and pushes
 // events to scripts immediately. Zero npm dependencies (Node >= 22 globals).
 //
+// What the password guard is, and is not (an overstated boundary is worse than a
+// stated one):
+//   1. type()/typeText() refuse password, card and PIN fields (F-AUTH). That is a
+//      safety net on those primitives only. A script run with -f executes INSIDE
+//      this process and can reach evaluate() and raw cdp(), so it can fill such a
+//      field without ever calling type(). The guard stops mistakes; it is not an
+//      execution boundary.
+//   2. vault-login.mjs is therefore the only sanctioned path for a password.
+//      Anything else script-side is out of policy even where the daemon cannot
+//      technically prevent it (see 1).
+//   3. Starting the daemon under the vault (`vault.py use --via env -- …`) puts
+//      AGENT_VAULT_VALUE in this process's environment, where every script can
+//      see it. Structural, not fixable here: never print, log or persist it.
+//   4. The origin gate (vault-login.mjs) accepts the entry's site host and its
+//      subdomains (h === site || h.endsWith('.' + site)) — deliberate, and scoped
+//      to the credential-owning site's own domain, never to another registrable
+//      domain.
+//
 // It exposes the same script surface run.sh generates code against:
 //   taskSpace(name) / claimTaskSpace(id) -> { id, name, newPage(), pages(), finish({keep}) }
 //   page: cdp(), events(), evaluate(), goto(), snapshot(), screenshot(), close()

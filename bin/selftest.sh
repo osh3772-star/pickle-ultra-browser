@@ -13,14 +13,26 @@
 # What is checked: the structured verdict line (lane/status/code/next and, for
 # the L1 success case, the path), not just the exit code.
 #
-#   bash bin/selftest.sh
+#   bash bin/selftest.sh [--l0-only] [--require-chrome]
 #   PU_TEST_KEEP=1 bash bin/selftest.sh     # keep the server log for debugging
 #
-# Exit code: 0 when every executed case passed. A case that needs Chromium is
-# SKIPped (never counted as PASS) when no binary is installed.
+# Exit code: 0 when every executed case passed, 1 when one failed, 2 on bad
+# usage, and 3 when --require-chrome was given and no Chromium is installed.
+# A case that needs Chromium is SKIPped (never counted as PASS) when no binary
+# is installed, and the mode line says so: mode=l0-only chromium=no.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/pu-config.sh"
+
+L0_ONLY=0; REQUIRE_CHROME=0
+for a in "$@"; do
+  case "$a" in
+    --l0-only) L0_ONLY=1 ;;
+    --require-chrome) REQUIRE_CHROME=1 ;;
+    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "selftest: unknown option: $a (try --help)" >&2; exit 2 ;;
+  esac
+done
 TREE="$(dirname "$HERE")"
 SRV="$TREE/tests/http-server.mjs"
 FIX="$TREE/tests/fixtures"
@@ -63,7 +75,12 @@ fail() { NFAIL=$((NFAIL+1)); printf 'FAIL  %-18s %s\n' "$1" "$2"; }
 skip() { NSKIP=$((NSKIP+1)); printf 'SKIP  %-18s %s\n' "$1" "$2"; }
 
 HAVE_CHROME=0
-pu_resolve_chrome >/dev/null 2>&1 && HAVE_CHROME=1
+[ "$L0_ONLY" = 1 ] || { pu_resolve_chrome >/dev/null 2>&1 && HAVE_CHROME=1; }
+if [ "$REQUIRE_CHROME" = 1 ] && [ "$HAVE_CHROME" = 0 ]; then
+  echo "selftest: --require-chrome given but no Chromium binary was found" >&2
+  echo "selftest: mode=none chromium=no (run pickle-bootstrap.sh, or drop --require-chrome to test L0 only)" >&2
+  exit 3
+fi
 
 # verdict <name> <mode:chain|run> <path> <want_rc> <want_status> <want_code> <want_next> [want_path_substr]
 verdict() {
@@ -110,7 +127,12 @@ verdict() {
 }
 
 echo "selftest: Pickle Ultra Browser — $HERE"
-echo "selftest: fixtures on 127.0.0.1:$PORT (chromium: $([ $HAVE_CHROME = 1 ] && echo yes || echo no))"
+echo "selftest: Pickle Ultra Browser — $HERE"
+if [ "$HAVE_CHROME" = 1 ]; then SELFTEST_MODE=full; else SELFTEST_MODE=l0-only; fi
+echo "selftest: mode=$SELFTEST_MODE chromium=$([ $HAVE_CHROME = 1 ] && echo yes || echo no) fixtures=127.0.0.1:$PORT"
+if [ "$HAVE_CHROME" = 0 ]; then
+  echo "selftest: no Chromium — the L1 half (run.sh, actions, marks) is SKIPped; install with pickle-bootstrap.sh or pass --l0-only to say so deliberately"
+fi
 
 # --- L0 lane: status, blocking, and the false-positive regressions ----------
 verdict normal            chain /normal            0 ok   -      none
@@ -122,7 +144,7 @@ verdict public-login-link chain /public-login-link 0 ok   -      none
 verdict public-login-box  chain /public-login-box  0 ok   -      none
 verdict redirect          chain /redirect          0 ok   -      none
 verdict http-403          chain /forbidden         3 fail F-IP   builtin-browser
-verdict http-429          chain /ratelimit         3 fail F-IP   builtin-browser
+verdict http-429          chain /ratelimit         3 fail F-RATE builtin-browser
 verdict block-ko          chain /ko-block          3 fail F-IP   builtin-browser
 verdict block-ja          chain /ja-block          3 fail F-IP   builtin-browser
 verdict challenge         chain /challenge         3 fail F-BOT  builtin-browser

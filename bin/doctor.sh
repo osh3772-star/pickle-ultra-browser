@@ -14,17 +14,28 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/pu-config.sh"
 
 SMOKE=0
+REBUILD_DIST=0
 case "${1:-}" in
   --smoke) SMOKE=1 ;;
+  --rebuild-dist) REBUILD_DIST=1 ;;
+  --smoke-rebuild-dist|--rebuild-dist-smoke) SMOKE=1; REBUILD_DIST=1 ;;
   ""|--check) ;;
-  *) echo "usage: doctor.sh [--smoke]" >&2; exit 2 ;;
+  *) echo "usage: doctor.sh [--smoke] [--rebuild-dist]  (both together allowed)" >&2; exit 2 ;;
 esac
+for __a in "${@:2}"; do
+  case "$__a" in
+    --smoke) SMOKE=1 ;;
+    --rebuild-dist) REBUILD_DIST=1 ;;
+  esac
+done
 
 NPASS=0; NFAIL=0; NWARN=0; NSKIP=0; NCRIT=0
 ok()   { NPASS=$((NPASS+1)); printf 'PASS  %-14s %s\n' "$1" "$2"; }
 bad()  { NFAIL=$((NFAIL+1)); [ "${3:-0}" = 1 ] && NCRIT=$((NCRIT+1)); printf 'FAIL  %-14s %s\n' "$1" "$2"; }
 warn() { NWARN=$((NWARN+1)); printf 'WARN  %-14s %s\n' "$1" "$2"; }
 skip() { NSKIP=$((NSKIP+1)); printf 'SKIP  %-14s %s\n' "$1" "$2"; }
+# `info` is a note, not a check: it changes no counter and no exit code.
+info() { printf 'INFO  %-14s %s\n' "$1" "$2"; }
 
 echo "doctor: Pickle Ultra Browser — $PU_HOME"
 
@@ -117,6 +128,69 @@ done
 # --- config -----------------------------------------------------------------
 if [ -f "$PU_HOME/config.env" ]; then ok "config" "$PU_HOME/config.env present"
 else skip "config" "no config.env — defaults apply (copy config.env.example if you need overrides)"; fi
+
+# --- dist bundles ------------------------------------------------------------
+# dist/ is what an install without esbuild runs, so "are the bundles there and
+# newer than their sources" is a real check — and the reason it fails is almost
+# always that nobody knows the rebuild command. esbuild is never installed in
+# this tree, so the command is only usable with a directory handed in: look for
+# one first and print the command with it filled in.
+DIST_ENTRIES="cdp-daemon.mjs cdp-client.mjs vault-intake.mjs vault-sheet.mjs vault-form.mjs intake-all.mjs"
+ESB_DIR=""
+for cand in "${PU_ESBUILD_DIR:-}" "$PU_HOME/.tools/esbuild" "${XDG_CACHE_HOME:-$HOME/.cache}/pu-esbuild"; do
+  [ -n "$cand" ] || continue
+  if [ -f "$cand/node_modules/esbuild/lib/main.js" ]; then ESB_DIR="$cand"; break; fi
+done
+if [ -n "$ESB_DIR" ]; then
+  REBUILD="PU_ESBUILD_DIR=$ESB_DIR node bin/build-dist.mjs"
+else
+  REBUILD="PU_ESBUILD_DIR=<dir with node_modules/esbuild> node bin/build-dist.mjs"
+fi
+DIST_MISSING=""; DIST_STALE=""
+for f in $DIST_ENTRIES; do
+  [ -s "$PU_HOME/dist/$f" ] || DIST_MISSING="$DIST_MISSING $f"
+done
+for pair in "cdp-daemon.mjs:bin/cdp-daemon.mjs" "cdp-client.mjs:bin/cdp-client.mjs" "vault-intake.mjs:extensions/vault-intake/lib.mjs"; do
+  d="${pair%%:*}"; s="$PU_HOME/${pair#*:}"
+  [ -f "$s" ] && [ -f "$PU_HOME/dist/$d" ] || continue
+  [ "$s" -nt "$PU_HOME/dist/$d" ] && DIST_STALE="$DIST_STALE $d"
+done
+# --rebuild-dist: rebuild the bundles here instead of only naming the command.
+# esbuild is never installed in this tree; the rebuild runs only when a
+# directory with esbuild is available, and a missing one is reported as SKIP
+# with the exact command rather than leaving stale bundles behind.
+dist_rebuild() {
+  if [ -z "$ESB_DIR" ]; then
+    skip "dist-rebuild" "no esbuild outside the tree — install one and rebuild: $REBUILD"
+    return 0
+  fi
+  local log; log="$(mktemp "${TMPDIR:-/tmp}/pu-dist-XXXXXX.log")"
+  if PU_ESBUILD_DIR="$ESB_DIR" node "$PU_HOME/bin/build-dist.mjs" > "$log" 2>&1; then
+    local n; n=$(ls -1 "$PU_HOME"/dist/*.mjs 2>/dev/null | wc -l)
+    ok "dist-rebuild" "rebuilt $n bundles from sources (esbuild: $ESB_DIR; the tree stays clean)"
+    DIST_MISSING=""; DIST_STALE=""
+  else
+    bad "dist-rebuild" "build-dist.mjs failed (log: $log; last line: $(tail -1 "$log" | cut -c1-160))"
+    return 1
+  fi
+  rm -f "$log"
+  return 0
+}
+if [ "$REBUILD_DIST" = 1 ]; then
+  dist_rebuild
+fi
+if [ -n "$DIST_MISSING" ]; then
+  warn "dist" "bundle(s) missing:$DIST_MISSING — build them with: $REBUILD"
+elif [ -n "$DIST_STALE" ]; then
+  warn "dist" "stale bundle(s):$DIST_STALE — rebuild with: $REBUILD$([ -z "$ESB_DIR" ] && echo ' (esbuild must be installed outside this tree; nothing is added to it)')"
+else
+  ok "dist" "$(printf '%s\n' $DIST_ENTRIES | wc -l | tr -d ' ') bundles present and newer than their sources${ESB_DIR:+ (rebuild: $REBUILD)}"
+  # `--smoke` checks dist freshness but never rebuilds it: a smoke check must not
+  # change the tree it is checking. The rebuild is opt-in and costs under a
+  # second when esbuild is present.
+  [ -n "$ESB_DIR" ] && [ "$REBUILD_DIST" = 0 ] && \
+    info "dist-hint" "esbuild found at $ESB_DIR — add --rebuild-dist to rebuild; --smoke stays read-only"
+fi
 
 # --- vault layout (modes only, no values) -----------------------------------
 # A failed stat used to fall back to the expected value (${M:-700}), so a vault

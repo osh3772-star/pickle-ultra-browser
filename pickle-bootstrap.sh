@@ -37,15 +37,12 @@ PU_ROOT="$(dirname "$HERE")"
 export PU_ROOT
 export PU_TOOLS="${PU_TOOLS:-$HERE/.tools}"
 export TMPDIR="${PU_TMP:-$HERE/.tmp}"
-mkdir -p "$TMPDIR" "$PU_TOOLS" "$PU_TOOLS/bin"
-export PATH="$PU_TOOLS/node/bin:$PU_TOOLS/bin:$PATH"
 
 NODE_VER="${NODE_VER:-v22.23.5}"
 PLAYWRIGHT_VERSION="${PLAYWRIGHT_VERSION:-1.65.1}"   # -> chromium revision 1255
 CHROMIUM_REV="${CHROMIUM_REV:-1255}"
 NODE_BASE="${PU_NODE_BASE:-https://nodejs.org/dist}"
 DL="${PU_DL_CACHE:-$PU_TOOLS/downloads}"
-mkdir -p "$DL"
 
 say() { printf '\n== %s ==\n' "$*"; }
 die() { echo "pickle-bootstrap: $*" >&2; exit "${2:-1}"; }
@@ -64,6 +61,50 @@ case "$OS/$ARCH" in
     die "unsupported platform: $OS/$ARCH — this harness supports Linux x64,
       Linux arm64, macOS x64 and macOS arm64 (no Windows, no 32-bit)." 2 ;;
 esac
+
+# --- dry run ----------------------------------------------------------------
+# PU_BOOTSTRAP_DRY=1 (or --dry-run) answers "what would this change here?"
+# and writes nothing: no directories, no downloads, no daemon. It is the same
+# decision the real run makes (node present? browser present? libraries
+# missing?), so a host agent can show the user the plan first.
+DRY=0
+case "${PU_BOOTSTRAP_DRY:-0}" in 1|yes|true|on) DRY=1 ;; esac
+for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1; done
+if [ "$DRY" = 1 ]; then
+  export PATH="$PU_TOOLS/node/bin:$PU_TOOLS/bin:$PATH"
+  echo "pickle-bootstrap: DRY RUN — nothing will be written"
+  echo "platform: $OS/$ARCH -> $NODE_PLAT"
+  echo "tools:    $PU_TOOLS"
+  if [ -x "$PU_TOOLS/node/bin/node" ]; then
+    echo "node:     present ($("$PU_TOOLS/node/bin/node" -v 2>/dev/null))"
+  else
+    echo "node:     would download $NODE_VER ($NODE_PLAT) into $PU_TOOLS/node"
+  fi
+  CH="$(ls -d "$HOME"/.cache/ms-playwright/chromium-$CHROMIUM_REV/chrome-*/chrome 2>/dev/null | head -1)"
+  if [ "${PU_SKIP_BROWSER:-0}" = 1 ]; then
+    echo "chromium: skipped (PU_SKIP_BROWSER=1)"
+  elif [ -n "$CH" ]; then
+    echo "chromium: present ($CH)"
+  else
+    echo "chromium: would install playwright@$PLAYWRIGHT_VERSION revision $CHROMIUM_REV"
+  fi
+  if [ -n "$CH" ] && [ "${PU_SKIP_BROWSER:-0}" != 1 ] && [ "$OS" != Darwin ]; then
+    FCD="$PU_TOOLS/fetch_chrome_deps.py"
+    [ -f "$FCD" ] || FCD="$HERE/vendor/fetch_chrome_deps.py"
+    if [ -f "$FCD" ]; then
+      PU_CHROME="$CH" PU_BOOTSTRAP_DRY=1 python3 "$FCD" --dry-run 2>&1 | sed 's/^/  /'
+    fi
+  fi
+  command -v awk >/dev/null 2>&1 && echo "awk:      present ($(command -v awk))" || echo "awk:      would install mawk into $PU_TOOLS/bin"
+  [ -f "$HERE/config.env" ] && echo "config:   kept" || echo "config:   would copy config.env.example -> config.env"
+  echo "verify:   skipped in a dry run"
+  exit 0
+fi
+
+mkdir -p "$TMPDIR" "$PU_TOOLS" "$PU_TOOLS/bin"
+export PATH="$PU_TOOLS/node/bin:$PU_TOOLS/bin:$PATH"
+mkdir -p "$DL"
+
 echo "platform: $OS/$ARCH -> $NODE_PLAT"
 
 # --- helpers ----------------------------------------------------------------
