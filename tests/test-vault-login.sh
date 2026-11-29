@@ -19,6 +19,12 @@
 #     at one fixed instant
 #   * a submit that lands on another host -> origin_mismatch, not "success"
 #   * the --wait-answer-file bridge drives a CAPTCHA step to completion
+#   * a one-time code given up front (--otp / --otp-file) answers a verification
+#     screen in the same run, a refused code fails fast as verification_rejected,
+#     and the auth hold keeps the daemon (and its browser) alive while a person
+#     answers (na9 A1/A2)
+#   * an identifier the browser itself refuses to submit is named
+#     identifier_step_failed reason=form_validation, not login_fields_not_found
 #   * the password and the URL query never appear in stdout or the state file,
 #     and state/screenshot files are 0600
 set -uo pipefail
@@ -57,7 +63,7 @@ TOKEN="tok-$RANDOM$RANDOM"
 OUT=""; RC=0
 has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
-"$NODE" "$HERE/login-server.mjs" --port-file "$T/port" --user "$USER_NAME" --pw "$SECRET" --captcha 1234 \
+"$NODE" "$HERE/login-server.mjs" --port-file "$T/port" --user "$USER_NAME" --pw "$SECRET" --captcha 1234 --otp-code 654321 \
   > "$T/server.log" 2>&1 &
 SRV_PID=$!
 for i in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
@@ -269,6 +275,10 @@ print("%s id=%s pw=%s | %s id=%s pw=%s" % (r[0]["path"], r[0]["hasId"], r[0]["ha
   done
   if [ "$CAP_SEEN" = "1" ]; then
     ok wait-answer-wait "state file reported captcha and waited for the answer"
+    # auth hold: while a person answers, the idle watchdog is off (the keep file
+    # exists). Without it the daemon could stop mid-verification and the space
+    # the answer was meant for would be gone.
+    if [ -f "$STATE/keep" ]; then ok auth-hold "daemon held awake while waiting"; else no auth-hold "no keep file during the wait"; fi
     printf '1234\n' > "$T/ans.txt"
     wait "$CAP_PID" 2>/dev/null
     CAPOUT="$(cat "$T/cap.out" 2>/dev/null)"
@@ -288,10 +298,72 @@ print("%s id=%s pw=%s | %s id=%s pw=%s" % (r[0]["path"], r[0]["hasId"], r[0]["ha
     else
       no captcha-secret-hidden "password appeared during the bridge"
     fi
+    if [ -f "$STATE/keep" ]; then no auth-hold-release "the keep file is still there after the wait"; else ok auth-hold-release "the auth hold was released"; fi
   else
     kill "$CAP_PID" 2>/dev/null || true
     wait "$CAP_PID" 2>/dev/null
     no wait-answer-wait "no captcha state (out=$(printf '%s' "$(cat "$T/cap.out" 2>/dev/null)" | head -c 300))"
+  fi
+
+  # --- a one-time code given up front answers the verification screen ------
+  # Without --otp a 2FA code screen is a hand-over (verify, above). With one
+  # the same screen is answered in the same run: no second person round-trip.
+  printf '%s\t%s\n' "$USER_NAME" "$SECRET" | PU_VAULT_DIR="$VAULT" python3 "$VAULT_PY" store 127.0.0.1 --force --purpose "fixture login" >/dev/null
+  rm -f "$T/otp.state" "$T/otp.png"
+  OTP_START=$(date +%s)
+  run_login "$BASE/otp" 127.0.0.1 --otp 654321 --state-file "$T/otp.state" --shot "$T/otp.png" --wait-timeout 120
+  OTP_TOOK=$(( $(date +%s) - OTP_START ))
+  if [ "$RC" -eq 0 ] && has "$OUT" '"status":"logged_in"'; then
+    ok otp-oneshot "--otp answered the verification screen (${OTP_TOOK}s, no wait)"
+  else
+    no otp-oneshot "rc=$RC took=${OTP_TOOK}s out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+  if [ "$OTP_TOOK" -le 60 ]; then
+    ok otp-fast "no human wait window was spent (${OTP_TOOK}s)"
+  else
+    no otp-fast "took ${OTP_TOOK}s"
+  fi
+  # --otp-file: same path, code in a 0600 file that is read once and removed
+  rm -f "$T/code.txt" "$T/otp2.state"
+  printf '654321\n' > "$T/code.txt"; chmod 600 "$T/code.txt"
+  run_login "$BASE/otp" 127.0.0.1 --otp-file "$T/code.txt" --state-file "$T/otp2.state"
+  if [ "$RC" -eq 0 ] && has "$OUT" '"status":"logged_in"'; then
+    ok otp-file "--otp-file answered it too"
+  else
+    no otp-file "rc=$RC out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+  if [ -e "$T/code.txt" ]; then no otp-file-gone "the code file was left behind"; else ok otp-file-gone "the code file was read once and removed"; fi
+  if ! has "$OUT" "654321"; then ok otp-hidden "the code never appears in output"; else no otp-hidden "the code appeared in output"; fi
+  # a code file that others can read is refused, not read
+  printf '654321\n' > "$T/code-open.txt"; chmod 644 "$T/code-open.txt"
+  run_login "$BASE/otp" 127.0.0.1 --otp-file "$T/code-open.txt"
+  if has "$OUT" '"status":"otp_file_unreadable"' && [ -e "$T/code-open.txt" ]; then
+    ok otp-file-mode "a world-readable code file is refused and kept"
+  else
+    no otp-file-mode "rc=$RC out=$(printf '%s' "$OUT" | head -c 300)"
+  fi
+
+  # --- a wrong code is rejected without waiting the whole window -----------
+  OTP_START=$(date +%s)
+  run_login "$BASE/otp" 127.0.0.1 --otp 000000 --state-file "$T/otp3.state" --wait-timeout 120
+  OTP_TOOK=$(( $(date +%s) - OTP_START ))
+  if has "$OUT" '"status":"verification_rejected"' && [ "$OTP_TOOK" -le 90 ]; then
+    ok otp-rejected "wrong code -> verification_rejected in ${OTP_TOOK}s"
+  else
+    no otp-rejected "rc=$RC took=${OTP_TOOK}s out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+  if [ -f "$STATE/keep" ]; then no otp-rejected-hold-off "the keep file is still there after a rejection"; else ok otp-rejected-hold-off "the auth hold was released on rejection"; fi
+
+  # --- an identifier the browser's own validation refuses -------------------
+  # <input type=email required> holding "alice" cannot be submitted: no request
+  # is made, so waiting 20s for a password screen reports the wrong bug.
+  curl -s "$BASE/reset" >/dev/null 2>&1 || true
+  run_login "$BASE/login-email" 127.0.0.1 --id-sel "#email"
+  ELPOSTED=$(curl -s "$BASE/journal" 2>/dev/null | grep -o '"method":"POST"' | wc -l | tr -d ' ')
+  if has "$OUT" '"status":"identifier_step_failed"' && has "$OUT" '"reason":"form_validation"' && [ "$ELPOSTED" = 0 ]; then
+    ok identifier-validation "form_validation named, nothing posted ($ELPOSTED posts)"
+  else
+    no identifier-validation "rc=$RC posts=$ELPOSTED out=$(printf '%s' "$OUT" | head -c 400)"
   fi
 
   # --- two clients starting the daemon at once (PUB-205) -------------------

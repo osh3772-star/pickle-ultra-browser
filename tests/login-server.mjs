@@ -21,6 +21,14 @@
 //   GET  /login-two-step identifier screen only (#identifierId / #identifierNext)
 //   POST /login-two-step right id -> password screen (/login-two-step/pw)
 //   POST /login-two-step/pw  right credentials -> 303 /home, else the password page
+//   GET  /login-email     identifier screen whose only field is <input type=email>;
+//                        a bare username fails the browser's own constraint
+//                        validation, so no request is made
+//   POST /login-email/id  identifier step -> password form (never reached with a
+//                        non-address username)
+//   GET  /otp            login form that posts to /otp/step1
+//   POST /otp/step1      right credentials -> verification-code screen (인증번호)
+//   POST /otp/step2      code == --otp-code -> 303 /home, else the code screen
 //   GET  /login-2fa      ordinary login form; a correct login lands on a
 //                        second-factor screen (2단계 인증, no password field)
 //   GET  /session        signed-in page with a logout link and no form at all
@@ -44,6 +52,7 @@ const PORT_FILE = opt('--port-file', '');
 const USER = opt('--user', 'alice');
 const PW = opt('--pw', 'pw-fixture-1');
 const CAPTCHA = opt('--captcha', '1234');
+const OTP_CODE = opt('--otp-code', '654321');
 
 const journal = [];
 
@@ -112,6 +121,27 @@ ${err ? '<p>아이디 또는 비밀번호가 맞지 않습니다.</p>' : ''}
 <form method="post" action="/login-two-step/pw">
   <input type="password" name="pw" autocomplete="current-password">
   <button type="submit" id="passwordNext">다음</button>
+</form>`);
+
+// Identifier screen whose field is type=email: the browser refuses to submit a
+// value that is not an address before any request leaves the page.
+const emailIdPage = page('로그인', `
+<h1>로그인</h1>
+<p>이메일을 입력하세요.</p>
+<form method="post" action="/login-email/id">
+  <input type="email" name="email" id="email" autocomplete="username" required>
+  <button type="submit" id="emailNext">다음</button>
+</form>`);
+
+// A verification-code screen: no password field, the text says 인증번호 입력 and
+// the only input is a code box (the shape of a real SMS/app 2FA step).
+const otpPage = (err = '') => page('본인확인', `
+<h1>본인확인</h1>
+${err ? '<p>인증번호가 맞지 않습니다.</p>' : ''}
+<p>등록된 기기로 보낸 인증번호를 입력하세요.</p>
+<form method="post" action="/otp/step2">
+  <label>인증번호 <input type="text" name="code" id="otp"></label>
+  <button type="submit">확인</button>
 </form>`);
 
 // A second-factor screen: the password was accepted, a human still has to
@@ -186,6 +216,11 @@ const server = createServer(async (req, res) => {
     if (path === '/login-two-step/pw') {
       return (twoStepId === USER && f.get('pw') === PW) ? redirect(res, '/home') : form(res, pwStepPage('1'));
     }
+    if (path === '/login-email/id') return form(res, pwStepPage());
+    if (path === '/otp/step1') return okCreds ? form(res, otpPage()) : redirect(res, '/login?error=1');
+    if (path === '/otp/step2') {
+      return f.get('code') === OTP_CODE ? redirect(res, '/home') : form(res, otpPage('1'));
+    }
     if (path === '/login-2fa') return okCreds ? form(res, twoFactorPage) : redirect(res, '/login?error=1');
     if (path === '/login-cookie') {
       if (!okCreds) return redirect(res, '/login-cookie?error=1');
@@ -209,6 +244,8 @@ const server = createServer(async (req, res) => {
   if (path === '/home-slow') return form(res, slowHomePage);
   if (path === '/captcha') return form(res, loginForm('/captcha/step1'));
   if (path === '/login-two-step') return form(res, idStepPage());
+  if (path === '/login-email') return form(res, emailIdPage);
+  if (path === '/otp') return form(res, loginForm('/otp/step1'));
   if (path === '/login-2fa') return form(res, loginForm('/login-2fa'));
   if (path === '/login-cookie') {
     if (/(?:^|;\s*)sid=ok(?:;|$)/.test(req.headers.cookie || '')) return redirect(res, '/home-cookie');

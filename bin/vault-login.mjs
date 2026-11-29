@@ -4,7 +4,7 @@
 // CAPTCHA appears, keep the page alive and save a screenshot for user review.
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdirSync, openSync, writeFileSync, lstatSync, chmodSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, openSync, writeFileSync, readFileSync, lstatSync, chmodSync, statSync, rmSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -63,6 +63,14 @@ let url = null, site = null;
 let idSel = null, pwSel = null, submitSel = null, captchaSel = null;
 let shotPath = null, spaceName = null, captchaAnswer = null;
 let waitAnswerFile = null, stateFile = null, waitTimeout = 240;
+// A one-time code (SMS/push/app OTP) given up front, so a 2-step-verification
+// screen is answered without a second person round-trip. The value is used once
+// and then dropped; --otp-file is read and deleted.
+let otpValue = null, otpFile = null;
+// How long a waiting login may hold the daemon (and its browser) awake. run.sh's
+// idle watchdog is off while `keep` exists, so a person answering a code does
+// not lose the page they are answering on.
+let authHoldMs = Math.max(0, Number(process.env.PU_AUTH_HOLD_MS || 900000) || 0);
 // How long to keep watching the page for it to leave the login form after a
 // submit (a slow POST → 303 → dashboard used to be judged at a fixed 4.5s and
 // reported as login_failed while the dashboard was already loading).
@@ -82,6 +90,9 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--state-file') stateFile = args[++i];
   else if (a === '--wait-timeout') waitTimeout = Math.max(10, Number(args[++i]) || 240);
   else if (a === '--settle-timeout') settleTimeout = Math.max(2, Number(args[++i]) || 12);
+  else if (a === '--otp') otpValue = String(args[++i] || '');
+  else if (a === '--otp-file') otpFile = String(args[++i] || '');
+  else if (a === '--auth-hold') authHoldMs = Math.max(0, Number(args[++i]) || 0);
   else pos.push(a);
 }
 
@@ -92,6 +103,7 @@ if (!captchaAnswer) {
     console.error('usage: vault-login.mjs <url> <vault-site> [--shot <path>] [--space <name>] [--id-sel <css>] [--pw-sel <css>] [--submit-sel <css>]');
     console.error('   or: vault-login.mjs --captcha-answer <text> --space <name> [--shot <path>] [--captcha-sel <css>] [--submit-sel <css>]');
     console.error('   options: [--state-file <path>] [--wait-answer-file <path>] [--wait-timeout <s>] [--settle-timeout <s>]');
+    console.error('            [--otp <code> | --otp-file <path>] [--auth-hold <ms>]   (PU_AUTH_HOLD_MS, default 900000)');
     process.exit(2);
   }
   const originIssue = checkOrigin(url, site);
@@ -113,6 +125,27 @@ if (!captchaAnswer) {
 const absShot = resolve(shotPath);
 const absWaitAnswer = waitAnswerFile ? resolve(waitAnswerFile) : null;
 const absStateFile = stateFile ? resolve(stateFile) : null;
+
+// --otp-file: read the one-time code and remove the file, the same rule the
+// answer file follows. A symlink or an over-permissive file is refused rather
+// than read (the code is a secret for its lifetime).
+if (otpFile) {
+  const absOtp = resolve(otpFile);
+  try {
+    const st = lstatSync(absOtp);
+    if (st.isSymbolicLink()) throw new Error('otp_file_is_symlink');
+    if ((st.mode & 0o077) !== 0) throw new Error('otp_file_mode_open');
+    otpValue = String(readFileSync(absOtp, 'utf8')).trim();
+    try { rmSync(absOtp); } catch {}
+  } catch (e) {
+    console.log(JSON.stringify({ ok: false, status: 'otp_file_unreadable', reason: String((e && e.message) || e) }));
+    process.exit(2);
+  }
+  if (!otpValue) {
+    console.log(JSON.stringify({ ok: false, status: 'otp_file_empty' }));
+    process.exit(2);
+  }
+}
 
 // PUB-304: a symlink planted at one of these paths would make this process
 // read (answer file) or overwrite (state file, screenshot) a file outside the
@@ -338,7 +371,7 @@ console.log(JSON.stringify({ ok: true, status: 'logged_in', after: pubAfter(afte
   : `
 const { execFileSync } = await import('node:child_process');
 const fs = await import('node:fs');
-const CFG = ${JSON.stringify({ url, site, vaultPy: VAULT_PY, vaultDir: process.env.PU_VAULT_DIR || process.env.PICKLE_ULTRA_VAULT_DIR || '', idSel, pwSel, submitSel, captchaSel, absShot, shotPath, spaceName, absWaitAnswer, absStateFile, waitTimeout, settleMs: settleTimeout * 1000 })};
+const CFG = ${JSON.stringify({ url, site, vaultPy: VAULT_PY, vaultDir: process.env.PU_VAULT_DIR || process.env.PICKLE_ULTRA_VAULT_DIR || '', idSel, pwSel, submitSel, captchaSel, absShot, shotPath, spaceName, absWaitAnswer, absStateFile, waitTimeout, settleMs: settleTimeout * 1000, otpValue, authHoldMs, keepFile: join(STATE_DIR, 'keep'), lastUsedFile: join(STATE_DIR, 'last-used') })};
 ${DETECT_FN}
 ${SAFE_FN}
 const saveShot = (b64) => {
@@ -435,6 +468,41 @@ const settleAfterSubmit = async (maxMs) => {
   return st;
 };
 let keepForCaptcha = false;
+// --- authentication hold -----------------------------------------------------
+// While a person (or a queued one-time code) is answering, the idle watchdog
+// must not stop the daemon and its browser: that is what killed a real sign-in
+// mid-verification. run.sh/idle-stop.sh already honour a 'keep' file in the
+// state dir, so the hold is that file, refreshed for at most authHoldMs.
+const hold = { on: false, until: 0 };
+const holdOn = (forMs) => {
+  const ms = Math.max(0, Number(forMs) || Number(CFG.authHoldMs) || 0);
+  if (!ms) return 0;
+  hold.until = Date.now() + ms;
+  if (!hold.on) {
+    hold.on = true;
+    try { fs.writeFileSync(CFG.keepFile, 'vault-login hold ' + new Date().toISOString() + '\\n'); } catch (e) {}
+  }
+  return ms;
+};
+const holdOff = () => {
+  if (!hold.on) return;
+  hold.on = false;
+  try { fs.unlinkSync(CFG.keepFile); } catch (e) {}
+  try { fs.writeFileSync(CFG.lastUsedFile, String(Math.floor(Date.now() / 1000))); } catch (e) {}
+};
+// The answer a verification/captcha screen gets: a code given up front
+// (--otp / --otp-file) first, then the answer file a person writes.
+let seededAnswer = CFG.otpValue ? 1 : 0;
+const takeAnswer = () => {
+  if (seededAnswer) { seededAnswer = 0; return String(CFG.otpValue || ''); }
+  if (!CFG.absWaitAnswer) return null;
+  try {
+    if (!fs.existsSync(CFG.absWaitAnswer)) return null;
+    const txt = fs.readFileSync(CFG.absWaitAnswer, 'utf8').trim();
+    try { fs.unlinkSync(CFG.absWaitAnswer); } catch (e) {}
+    return txt || null;
+  } catch (e) { return null; }
+};
 try {
   try {
     await p.cdp('Network.enable', {});
@@ -523,14 +591,31 @@ try {
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0;
         };
+        const idEl = c.idSel ? document.querySelector(c.idSel)
+          : [...document.querySelectorAll('input[type="email"], input[type="text"], input:not([type])')].find(visible);
+        // The browser's own constraint validation can refuse the submit without
+        // any request being made (an <input type=email> holding a username that
+        // is not an address). That is a page fact worth naming, because waiting
+        // 20s for a screen that was never asked for reports the wrong bug.
+        try {
+          if (idEl && idEl.form && typeof idEl.form.checkValidity === 'function' && !idEl.form.checkValidity()) {
+            return { ok: false, reason: 'form_validation' };
+          }
+        } catch (e) {}
         const sub = c.submitSel ? document.querySelector(c.submitSel) : null;
         const btn = sub || document.getElementById('identifierNext')
+          || [...document.querySelectorAll('button[type="submit"], input[type="submit"], button')].find(b => visible(b) && /next|다음|계속|continue|로그인|sign in/i.test(String(b.innerText || b.value || '')))
           || [...document.querySelectorAll('button[type="submit"], input[type="submit"]')].find(visible);
-        if (!btn) return false;
+        if (!btn) return { ok: false, reason: 'no_submit_control' };
         btn.click();
-        return true;
-      }, CFG).catch(() => false);
-      if (!advanced) await p.press('Enter').catch(() => {});
+        return { ok: true };
+      }, CFG).catch(() => ({ ok: false, reason: 'evaluate_failed' }));
+      if (!advanced || !advanced.ok) {
+        const st0 = await p.evaluate(detectState).catch(() => null);
+        return { ok: false, stage: 'identifier_submit_blocked',
+          reason: (advanced && advanced.reason) || 'identifier_step_failed',
+          beforeUrl: st0 ? st0.url : '', after: st0 ? pubAfter(st0) : null };
+      }
       const pwDeadline = Date.now() + 20000;
       let pwReady = false;
       while (Date.now() < pwDeadline) {
@@ -591,13 +676,23 @@ try {
 
   const fillResult = await fillAndSubmit();
   if (!fillResult || !fillResult.ok) {
+    password = '';
+    // An identifier step the page itself refused is not "no fields on this
+    // page": name it, so the caller looks at the account instead of the form.
+    if (fillResult && fillResult.stage === 'identifier_submit_blocked') {
+      holdOff();
+      const status = 'identifier_step_failed';
+      writeState({ ok: false, status, reason: fillResult.reason, stage: fillResult.stage, after: fillResult.after || null });
+      console.log(JSON.stringify({ ok: false, status, reason: fillResult.reason, stage: fillResult.stage,
+        site: CFG.site, beforeUrl: sanitizeUrl(fillResult.beforeUrl || ''), after: fillResult.after || null }));
+      return;
+    }
     // No form to fill: the saved profile may already be signed in (cookies),
     // which is the state the chain should use before any sign-in. A page with
     // no password field, no identifier field and no sign-in URL is a session.
     const st = await p.evaluate(detectState).catch(() => null);
     const stillOnForm = !st || st.hasPasswordField || st.isCaptcha || st.isVerify
       || st.authedSignal === false && /signin|ServiceLogin|identifier|passwd|로그인/i.test(String(st.url || ''));
-    password = '';
     if (st && !stillOnForm) {
       writeState({ ok: true, status: 'already_signed_in', after: st });
       console.log(JSON.stringify({ ok: true, status: 'already_signed_in', site: CFG.site, after: pubAfter(st) }));
@@ -618,34 +713,62 @@ try {
       site: CFG.site, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
     return;
   }
-  if (after.isCaptcha && CFG.absWaitAnswer) {
+  // A verification-code screen (2FA, "인증번호 입력") is not a CAPTCHA but is the
+  // same kind of stop: it needs an answer and the same judgement afterwards.
+  // With --otp/--otp-file that answer is already in hand, so a code screen is
+  // answered in the same run instead of being handed over (na9 A1).
+  if ((after.isCaptcha || after.isVerify) && (CFG.absWaitAnswer || seededAnswer)) {
     let attempt = 1;
-    const deadline = Date.now() + CFG.waitTimeout * 1000;
+    const holdMs = holdOn(CFG.authHoldMs);
+    const deadline = Date.now() + Math.min(CFG.waitTimeout * 1000, holdMs || CFG.waitTimeout * 1000);
     while (after.isCaptcha && Date.now() < deadline) {
       const b64 = await p.screenshot();
       saveShot(b64);
-      writeState({ ok: false, status: 'captcha', attempt, screenshot: CFG.shotPath, after });
-      let ans = null;
-      while (Date.now() < deadline) {
-        if (fs.existsSync(CFG.absWaitAnswer)) {
-          const txt = fs.readFileSync(CFG.absWaitAnswer, 'utf8').trim();
-          try { fs.unlinkSync(CFG.absWaitAnswer); } catch {}
-          if (txt) { ans = txt; break; }
-        }
+      writeState({ ok: false, status: 'captcha', attempt, screenshot: CFG.shotPath, after,
+        next_action: 'captcha-answer', handoff_completed: false });
+      let ans = takeAnswer();
+      if (!ans && !CFG.absWaitAnswer) {
+        // The one code given up front is spent and the challenge is still here:
+        // waiting the whole window would only delay the same verdict.
+        password = '';
+        holdOff();
+        writeState({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath, after,
+          next_action: 'human-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath,
+          after: pubAfter(after), next_action: 'human-answer', handoff_completed: false }));
+        return;
+      }
+      while (!ans && Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 500));
+        ans = takeAnswer();
       }
       if (!ans) {
         password = '';
-        writeState({ ok: false, status: 'captcha_timeout', screenshot: CFG.shotPath, after });
-        console.log(JSON.stringify({ ok: false, status: 'captcha_timeout', screenshot: CFG.shotPath, after: pubAfter(after) }));
+        holdOff();
+        writeState({ ok: false, status: 'captcha_timeout', screenshot: CFG.shotPath, after,
+          next_action: 'captcha-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'captcha_timeout', screenshot: CFG.shotPath, after: pubAfter(after),
+          next_action: 'captcha-answer', handoff_completed: false }));
         return;
       }
       await submitCaptchaOnPage(p, ans);
       await handleInsecureForm(p);
       after = await settleAfterSubmit(CFG.settleMs);
+      // A code given up front has been spent. Still on a challenge and nobody
+      // else can answer: report the rejection now instead of after the window.
+      if ((after.isCaptcha || after.isVerify) && !seededAnswer && !CFG.absWaitAnswer) {
+        password = '';
+        holdOff();
+        writeState({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath, after,
+          next_action: 'human-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath,
+          after: pubAfter(after), next_action: 'human-answer', handoff_completed: false }));
+        return;
+      }
       const esc1 = afterProblem(after.url, CFG.site);
       if (esc1 && esc1 !== 'chrome_error' && esc1 !== 'blank_page') {
         password = '';
+        holdOff();
         writeState({ ok: false, status: 'origin_mismatch', reason: esc1, after });
         console.log(JSON.stringify({ ok: false, status: 'origin_mismatch', reason: esc1,
           site: CFG.site, after: pubAfter(after) }));
@@ -662,28 +785,47 @@ try {
     while (after.isVerify && Date.now() < deadline) {
       const b64 = await p.screenshot();
       saveShot(b64);
-      writeState({ ok: false, status: 'verify', attempt, screenshot: CFG.shotPath, after });
-      let ans = null;
-      while (Date.now() < deadline) {
-        if (fs.existsSync(CFG.absWaitAnswer)) {
-          const txt = fs.readFileSync(CFG.absWaitAnswer, 'utf8').trim();
-          try { fs.unlinkSync(CFG.absWaitAnswer); } catch {}
-          if (txt) { ans = txt; break; }
-        }
+      writeState({ ok: false, status: 'verify', attempt, screenshot: CFG.shotPath, after,
+        next_action: 'human-answer', handoff_completed: false });
+      let ans = takeAnswer();
+      if (!ans && !CFG.absWaitAnswer) {
+        password = '';
+        holdOff();
+        writeState({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath, after,
+          next_action: 'human-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath,
+          after: pubAfter(after), next_action: 'human-answer', handoff_completed: false }));
+        return;
+      }
+      while (!ans && Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 500));
+        ans = takeAnswer();
       }
       if (!ans) {
         password = '';
-        writeState({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after });
-        console.log(JSON.stringify({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after: pubAfter(after) }));
+        holdOff();
+        writeState({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after,
+          next_action: 'human-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after: pubAfter(after),
+          next_action: 'human-answer', handoff_completed: false }));
         return;
       }
       await submitCaptchaOnPage(p, ans);
       await handleInsecureForm(p);
       after = await settleAfterSubmit(CFG.settleMs);
+      if ((after.isCaptcha || after.isVerify) && !seededAnswer && !CFG.absWaitAnswer) {
+        password = '';
+        holdOff();
+        writeState({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath, after,
+          next_action: 'human-answer', handoff_completed: false });
+        console.log(JSON.stringify({ ok: false, status: 'verification_rejected', screenshot: CFG.shotPath,
+          after: pubAfter(after), next_action: 'human-answer', handoff_completed: false }));
+        return;
+      }
       const esc2 = afterProblem(after.url, CFG.site);
       if (esc2 && esc2 !== 'chrome_error' && esc2 !== 'blank_page') {
         password = '';
+        holdOff();
         writeState({ ok: false, status: 'origin_mismatch', reason: esc2, after });
         console.log(JSON.stringify({ ok: false, status: 'origin_mismatch', reason: esc2,
           site: CFG.site, after: pubAfter(after) }));
@@ -692,6 +834,16 @@ try {
       attempt += 1;
     }
     password = '';
+    holdOff();
+    // A screen that still wants a person is a hand-over, not a verdict.
+    if (after.isVerify) {
+      keepForCaptcha = true;
+      const b64 = await p.screenshot();
+      saveShot(b64);
+      writeState({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, after });
+      console.log(JSON.stringify({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
+      return;
+    }
     // Success needs a positive signal: still on the entry's site, no challenge,
     // no error code, and either no password field or a visible logout link
     // (which overrides a stray password form such as account settings).
@@ -743,8 +895,10 @@ try {
       keepForCaptcha = true;
       const b64 = await p.screenshot();
       saveShot(b64);
-      writeState({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, after });
-      console.log(JSON.stringify({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
+      writeState({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, after,
+        next_action: 'human-answer', handoff_completed: false });
+      console.log(JSON.stringify({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after),
+        next_action: 'human-answer', handoff_completed: false }));
       return;
     }
   }
@@ -753,8 +907,10 @@ try {
     keepForCaptcha = true;
     const b64 = await p.screenshot();
     saveShot(b64);
-    writeState({ ok: false, status: 'captcha', space: CFG.spaceName, screenshot: CFG.shotPath, after });
-    console.log(JSON.stringify({ ok: false, status: 'captcha', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
+    writeState({ ok: false, status: 'captcha', space: CFG.spaceName, screenshot: CFG.shotPath, after,
+      next_action: 'captcha-answer', handoff_completed: false });
+    console.log(JSON.stringify({ ok: false, status: 'captcha', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after),
+      next_action: 'captcha-answer', handoff_completed: false }));
     return;
   }
   const ok = judgedLoggedIn(after);
