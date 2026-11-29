@@ -163,3 +163,28 @@ pu_chrome_full_version() {
   fi
   printf '%s\n' "$out"
 }
+
+# ---- Where did the page land? (P-27) ----------------------------------------
+# A response can end on a host nobody asked for: a consent wall, a country
+# redirect, a forced mobile site, a login host. pu_landed_fields() names both
+# hosts when they differ. It is a WARNING, never a refusal, and same-host
+# navigation is never reported.
+pu_url_host() { # url -> hostname (lowercased, '' when there is none)
+  python3 -c 'import sys
+from urllib.parse import urlparse
+try:
+    print((urlparse(sys.argv[1]).hostname or "").lower())
+except Exception:
+    print("")' "$1"
+}
+pu_landed_fields() { # requested-url landing-url -> "" or " landed_elsewhere=1 from_host=… to_host=…"
+  python3 -c 'import sys
+from urllib.parse import urlparse
+def host(u):
+    try:
+        return (urlparse(u).hostname or "").lower()
+    except Exception:
+        return ""
+a, b = host(sys.argv[1]), host(sys.argv[2])
+print("" if (not a or not b or a == b) else " landed_elsewhere=1 from_host=%s to_host=%s" % (a, b))' "$1" "${2:-}"
+}

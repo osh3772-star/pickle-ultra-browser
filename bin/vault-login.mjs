@@ -4,7 +4,7 @@
 // CAPTCHA appears, keep the page alive and save a screenshot for user review.
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdirSync, openSync, writeFileSync, readFileSync, lstatSync, chmodSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, openSync, writeFileSync, readFileSync, lstatSync, chmodSync, statSync, rmSync, utimesSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -217,6 +217,9 @@ async function ensureDaemon() {
     // with "cannot connect to cdp-daemon.sock".
     for (let i = 0; i < 120; i++) {
       await sleep(500);
+      // Refresh the lock's mtime while we wait: the 15s stale rule above would
+      // otherwise let a second client steal a lock that is still live.
+      if (i % 4 === 0) { try { const now = new Date(); utimesSync(START_LOCK, now, now); } catch {} }
       try { const s = await tryConnect(); s.destroy(); return; } catch {}
     }
     throw new Error('vault-login: cannot connect to cdp-daemon.sock');
@@ -263,7 +266,7 @@ const detectState = () => {
   // accepted but a human still has to approve (phone prompt, code, device
   // check). Google's "2단계 인증 / 기기 확인" page has no password field, so
   // without these patterns it was reported as logged_in.
-  const isVerify = !hasPasswordField && !isCaptcha && /해외 로그인 차단|본인확인이 필요|인증번호를? 입력|verification code|overseas login|2단계 인증|2단계인증|기기 확인|본인임을 인증|two-step verification|2-step verification|two-factor|device check|tap yes|알림에서 예를 탭/i.test(textHead);
+  const isVerify = !hasPasswordField && !isCaptcha && /해외 로그인 차단|본인확인이 필요|인증번호를? 입력|verification code|overseas login|2단계 인증|2단계인증|기기 확인|기기확인|본인임을 인증|two-step verification|2-step verification|two-factor|2fa|device check|tap yes|알림에서 예를 탭/i.test(textHead);
   return { url: location.href, title: document.title, hasPasswordField, authedSignal, isCaptcha, isVerify, textHead };
 };
 `;

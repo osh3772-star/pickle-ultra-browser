@@ -142,6 +142,20 @@ elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}';
 result_line() { # mode status code chars next [extra]
   echo "%%CHAIN%% lane=L1 mode=${1} status=${2} code=${3} elapsed_s=$(elapsed) chars=${4}${6:+ ${6}} next=${5}$(snap_extra_note)$(outcome_note)"
 }
+# Where the tab ended up (P-27): the verdict's url= is the landing document, so
+# a caller that asked for example.com/checkout and got login.other.example reads
+# it as the page it asked for. Hostnames only; same host is never reported.
+landed_fields() { # requested-url landing-url [skip]
+  [ "${3:-0}" = "1" ] && return 0
+  [ -n "${2:-}" ] || return 0
+  local l
+  l=$(pu_landed_fields "$1" "$2") || return 0
+  if [ -n "$l" ]; then
+    echo "run.sh: 다른 호스트로 착지했다 — 요청 $(pu_url_host "$1") → 착지 $(pu_url_host "$2") (본문은 착지한 쪽의 것이다)" >&2
+    printf '%s' "$l"
+  fi
+  return 0
+}
 next_for_code() {
   case "$1" in
     F-AUTH) echo builtin-browser-vault ;;
@@ -500,7 +514,8 @@ except Exception: print("")')
   fi
   cat "$OUT"
   printf '\n'
-  result_line "$MODE" ok - "$CHARS" none
+  RLANDED=$(landed_fields "$URL" "${FINALURL:-}" 0)
+  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED"
   exit 0
 fi
 
@@ -638,12 +653,24 @@ try {
   const p = __page = await t.acquirePage("act");   // warm tab reuse — see cdp-daemon acquirePage()
 $UAJS
 $(navjs "$URLJSON" "$SETTLE_MS")
+  // How many JS dialogs this page had shown BEFORE the action (P-32). The daemon
+  // dismisses every dialog the moment it opens; the difference after the action
+  // is the only trace it leaves — a dismissed confirm() is why a click submitted
+  // nothing, so the verdict names it instead of the caller reading "nothing
+  // happened" as a slow page.
+  const __dg0 = (typeof p.dialogState === 'function') ? await p.dialogState().catch(() => null) : null;
 $ACTIONJS
   let __pr = null;
   try {
 $DOMFACTSJS
     __pr = await p.evaluate(__pu_facts);
   } catch (e) { __pr = null; }
+  // Dialogs answered while this action ran (P-32): count only, no queue drain.
+  const __dg1 = (typeof p.dialogState === 'function') ? await p.dialogState().catch(() => null) : null;
+  if (__dg1 && Number(__dg1.seq || 0) > Number((__dg0 && __dg0.seq) || 0)) {
+    __EXTRA__.dialog = String((__dg1.last && __dg1.last.type) || 'unknown').slice(0, 20);
+    __EXTRA__.dialogN = Number(__dg1.seq || 0) - Number((__dg0 && __dg0.seq) || 0);
+  }
   const __meta = __pr
     ? Object.assign({ url: __pr.url, title: __pr.title, chars: __pr.textChars, pw: (__pr.passwords || []).length > 0 }, __EXTRA__, __MISSING__ ? { missing: __MISSING__ } : {})
     : Object.assign({ url: '', title: '', chars: 0, pw: false }, __EXTRA__, __MISSING__ ? { missing: __MISSING__ } : {});
@@ -700,7 +727,11 @@ EOF
         echo "$OUTPNG ($BYTES bytes)" ;;
       *) echo "$FINALURL ($NCHARS chars)" ;;
     esac
-    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURL"
+    ALANDED=$(landed_fields "$URL" "$FINALURL" 0)
+    DIALOGF=$(jget "$META" dialog)
+    DLS=""
+    [ -n "$DIALOGF" ] && DLS=" dialog=$DIALOGF dialog_action=dismiss dialog_n=$(jget "$META" dialogN)"
+    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURL$ALANDED$DLS"
     exit 0 ;;
 esac
 

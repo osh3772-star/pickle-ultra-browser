@@ -260,6 +260,19 @@ mutating command is never re-sent in that window, so a click cannot become two
 orders; `resent=1` says the command was sent a second time because nothing was
 listening on the socket the first time (so nothing had run).
 
+**Where the page actually landed.** Every `url=` is the document the tab ended on,
+not the one that was asked for, and where those differ by host the line says so:
+`landed_elsewhere=1 from_host=… to_host=…` (a consent wall, a country redirect, a
+forced `m.` site). It is a warning, never a refusal — the wall may be the normal
+path. Same host, different path is not reported: that is every site's navigation.
+
+**A dialog the page opened was answered for you.** A `confirm()`, `alert()`,
+`prompt()` or `beforeunload` that opens during an action is **dismissed** at once
+(accepting a `confirm()` may delete something; accepting `beforeunload` throws
+away what was typed). The action's line then carries `dialog=<type>
+dialog_action=dismiss dialog_n=<count>`. Left open, the renderer blocks and the
+rest of the call ends in `F-TIMEOUT` 60 seconds later even though the click ran.
+
 ## Plan Replay (site skills)
 
 A **site skill** is a small folder that teaches the runner one site without

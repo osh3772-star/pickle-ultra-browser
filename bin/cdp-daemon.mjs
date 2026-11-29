@@ -351,8 +351,15 @@ function onWsMessage(ev) {
     // from the browser-level Target branch above — Page.windowOpen is
     // deliberately NOT mirrored here, it would double-report every
     // popup (each window.open also creates a target).
-    if (m.method === 'Page.javascriptDialogOpening' && s.signals) {
-      s.signals.push({ t: Date.now(), kind: 'dialog', dialogType: (m.params && m.params.type) || '', message: (m.params && m.params.message) || '' });
+    if (m.method === 'Page.javascriptDialogOpening') {
+      // P-32: every dialog is answered at once. Left open, the renderer blocks
+      // and the rest of the call times out (60s) even though the click ran.
+      const dlgType = String((m.params && m.params.type) || '');
+      const dlgMsg = String((m.params && m.params.message) || '');
+      if (s.signals) s.signals.push({ t: Date.now(), kind: 'dialog', dialogType: dlgType, message: dlgMsg, dismissed: 1, dialogFrom: 'auto' });
+      s.dialogSeq = (s.dialogSeq || 0) + 1;
+      s.lastDialog = { type: dlgType, message: dlgMsg.slice(0, 120), at: Date.now() };
+      cdpSend('Page.handleJavaScriptDialog', { accept: false }, m.sessionId).catch(() => {});
     }
     if (m.method === 'Page.downloadWillBegin' || m.method === 'Page.downloadProgress') {
       noteDownloadEvent(m.method, m.params || {}, m.sessionId);
@@ -1173,6 +1180,12 @@ class PUPage {
         return { detected: true, type, passed: true, waitedMs: Date.now() - started, url: p.url };
       }
     }
+  }
+  // dialogState(): how many JS dialogs this page has shown (P-32), so an action
+  // can say `dialog=<type>` when one opened while it ran. Reading consumes nothing.
+  async dialogState() {
+    const s = sessions.get(this.sessionId);
+    return { seq: Number((s && s.dialogSeq) || 0), last: (s && s.lastDialog) || null };
   }
   // --- Async event signals (2026-11-27) ---
   // drainEvents(): curated async signals since THIS page's last drain,

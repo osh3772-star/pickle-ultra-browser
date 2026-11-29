@@ -21,7 +21,7 @@ elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}';
 result() { # status code chars http next [extra]
   local ex="${6:-}"
   while [ "${ex# }" != "$ex" ]; do ex="${ex# }"; done
-  echo "%%CHAIN%% lane=L0 mode=read status=$1 code=$2 elapsed_s=$(elapsed) chars=$3 http=$4 next=$5${ex:+ $ex}";
+  echo "%%CHAIN%% lane=L0 mode=read status=$1 code=$2 elapsed_s=$(elapsed) chars=$3 http=$4 next=$5${ex:+ $ex}${LANDED:-}";
 }
 RATEWIN="$HERE/ratewin.py"
 # A window a previous throttle left behind is waited out when it is short (the
@@ -92,8 +92,13 @@ ERR=$(mktemp "$TMPDIR/l0-XXXXXX.err")
 HDR=$(mktemp "$TMPDIR/l0-XXXXXX.hdr")
 trap 'rm -f "$HTML" "$TXT" "$ERR" "$HDR"' EXIT
 
-HTTP=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}' "$URL" 2>"$ERR")
+CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' "$URL" 2>"$ERR")
 RC=$?
+HTTP=${CURLW%%"$(printf '\t')"*}
+EFFURL=${CURLW#*"$(printf '\t')"}
+[ "$EFFURL" = "$CURLW" ] && EFFURL=""
+LANDED=$(pu_landed_fields "$URL" "${EFFURL:-$URL}")
+[ -n "$LANDED" ] && echo "fetch.sh: 다른 호스트로 착지했다 — 요청 $(pu_url_host "$URL") → 착지 $(pu_url_host "${EFFURL:-$URL}") (본문은 착지한 쪽의 것이다)" >&2
 if [ $RC -ne 0 ]; then
   if [ $RC -eq 28 ]; then result fail F-TIMEOUT 0 000 none "$COOLDOWN"; else result fail F-NET 0 000 none "$COOLDOWN"; fi
   cat "$ERR" >&2
@@ -136,31 +141,57 @@ if [ "$CODE" != "-" ]; then
       if [ "$RA_MS" -gt 0 ] && [ "$RA_MS" -le "$RATE_RETRY_MAX" ]; then
         # The site named a short window: wait it out and ask once more, which is
         # what the page itself asks for (a longer one is only reported).
-        echo "fetch.sh: 사이트가 ${RA_MS}ms 뒤 다시 오라고 했다 — 기다린 뒤 한 번 더 묻는다" >&2
-        sleep "$(awk -v ms="$RA_MS" 'BEGIN{printf "%.3f", ms/1000}')"
-        HTTP=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}' "$URL" 2>"$ERR")
+        WAIT_MS=$RA_MS
+        echo "fetch.sh: 사이트가 ${WAIT_MS}ms 뒤 다시 오라고 했다 — 기다린 뒤 한 번 더 묻는다" >&2
+        sleep "$(awk -v ms="$WAIT_MS" 'BEGIN{printf "%.3f", ms/1000}')"
+        CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' "$URL" 2>"$ERR")
         RC=$?
-        if [ $RC -eq 0 ]; then
-          python3 "$HERE/html2text.py" < "$HTML" > "$TXT" 2>/dev/null
-          CHARS=$(wc -m < "$TXT")
-          ENGINE_JSON=$( { python3 "$ENGINE" --mode l0 --html "$HTML" --http "${HTTP:-0}" --text-chars "$CHARS" || true; } )
-          CODE=$(printf '%s\n' "$ENGINE_JSON" | code_of)
-          REASON=$(printf '%s\n' "$ENGINE_JSON" | python3 -c 'import json,sys
+        HTTP=${CURLW%%"$(printf '\t')"*}
+        EFFURL=${CURLW#*"$(printf '\t')"}
+        [ "$EFFURL" = "$CURLW" ] && EFFURL=""
+        LANDED=$(pu_landed_fields "$URL" "${EFFURL:-$URL}")
+        if [ $RC -ne 0 ]; then
+          # The re-ask itself failed: that is a transport answer, not a rate
+          # refusal — F-RATE here would tell the caller to wait when the request
+          # never came back.
+          if [ $RC -eq 28 ]; then
+            result fail F-TIMEOUT 0 000 none "rate_retry=1 tries=2 wait_ms=$WAIT_MS${COOLDOWN:+ $COOLDOWN}"
+          else
+            result fail F-NET 0 000 none "rate_retry=1 tries=2 wait_ms=$WAIT_MS${COOLDOWN:+ $COOLDOWN}"
+          fi
+          cat "$ERR" >&2
+          exit 1
+        fi
+        python3 "$HERE/html2text.py" < "$HTML" > "$TXT" 2>/dev/null
+        CHARS=$(wc -m < "$TXT")
+        ENGINE_JSON=$( { python3 "$ENGINE" --mode l0 --html "$HTML" --http "${HTTP:-0}" --text-chars "$CHARS" || true; } )
+        CODE=$(printf '%s\n' "$ENGINE_JSON" | code_of)
+        REASON=$(printf '%s\n' "$ENGINE_JSON" | python3 -c 'import json,sys
 raw = sys.stdin.read().strip()
 try: print(json.loads(raw).get("reason") or "")
 except Exception: print("")')
-          RA_MS=$(retry_after_ms "$HDR" 2>/dev/null || echo 0)
-          case "${RA_MS:-0}" in ''|*[!0-9]*) RA_MS=0 ;; esac
-          RA_FIELD=""; [ "$RA_MS" -gt 0 ] && RA_FIELD="retry_after_ms=$RA_MS ra_src=header"
-          if [ "$CODE" = "F-EMPTY" ] && [ "$CHARS" -ge "$MINCHARS" ]; then CODE=-; fi
-          if [ "$CODE" = "-" ] && [ "$CHARS" -ge "$MINCHARS" ]; then
-            python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
-            cat "$TXT"; printf '\n'
-            result ok - "$CHARS" "$HTTP" none "rate_retry=1 tries=2${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN}"
-            exit 0
-          fi
+        RA_MS=$(retry_after_ms "$HDR" 2>/dev/null || echo 0)
+        case "${RA_MS:-0}" in ''|*[!0-9]*) RA_MS=0 ;; esac
+        RA_FIELD=""; [ "$RA_MS" -gt 0 ] && RA_FIELD="retry_after_ms=$RA_MS ra_src=header"
+        [ "$CODE" = "F-EMPTY" ] && CODE=-
+        # The second answer gets the same status rule as the first: a 500 the
+        # engine did not name is a transport failure, not an empty page.
+        if [ "$CODE" = "-" ]; then
+          case "${HTTP:-0}" in
+            2*|3*) ;;
+            *) CODE=F-NET ;;
+          esac
         fi
-        result fail "$CODE" "$CHARS" "$HTTP" builtin-browser "rate_retry=1 tries=2 rate_window=1 window_ms=$local_ms${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN} why=\"${REASON:-status_${HTTP}}\""
+        if [ "$CODE" = "-" ] && [ "$CHARS" -ge "$MINCHARS" ]; then
+          python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
+          cat "$TXT"; printf '\n'
+          result ok - "$CHARS" "$HTTP" none "rate_retry=1 tries=2 wait_ms=$WAIT_MS${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN}"
+          exit 0
+        fi
+        [ "$CODE" = "-" ] && CODE=F-EMPTY
+        NEXT2=builtin-browser
+        case "$CODE" in F-AUTH) NEXT2=builtin-browser-vault ;; F-RATE|F-IP|F-BOT|F-EMPTY) NEXT2=builtin-browser ;; *) NEXT2=none ;; esac
+        result fail "$CODE" "$CHARS" "$HTTP" "$NEXT2" "rate_retry=1 tries=2 wait_ms=$WAIT_MS rate_window=1 window_ms=$local_ms${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN} why=\"${REASON:-status_${HTTP}}\""
         exit 1
       fi
       result fail "$CODE" "$CHARS" "$HTTP" builtin-browser "rate_window=1 window_ms=$local_ms${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN} why=\"${REASON:-status_${HTTP}}\""
