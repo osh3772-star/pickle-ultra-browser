@@ -198,6 +198,7 @@ fi
 # failure to answer, not an answer: it is reported below instead.
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
 VROOT="$PU_HOME/agent-vault"
+. "$HERE/vault-probe.sh" 2>/dev/null || true
 if [ -d "$VROOT/keys" ] || [ -d "$VROOT/entries" ]; then
   VBAD=""; VWARN=""; VUNKNOWN=""; VCRIT=0
   for d in "$VROOT/keys" "$VROOT/entries"; do
@@ -229,6 +230,40 @@ if [ -d "$VROOT/keys" ] || [ -d "$VROOT/entries" ]; then
 else
   skip "vault" "not initialized yet — python3 agent-vault/vault.py init"
 fi
+
+# --- vault RUNNABLE (P-30) ---------------------------------------------------
+VSCRIPT="$PU_HOME/agent-vault/vault.py"
+if [ ! -f "$VSCRIPT" ]; then
+  skip "vault-runnable" "agent-vault/vault.py not present"
+elif [ ! -d "$VROOT/keys" ] && [ ! -d "$VROOT/entries" ]; then
+  skip "vault-runnable" "vault not initialized yet (see the vault line)"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "vault-runnable" "no python3 (the vault is a python tool)"
+else
+  VPROBE="$(pu_vault_probe python3 "$VSCRIPT" 20)"
+  case "$VPROBE" in
+    ok) ok "vault-runnable" "vault.py list runs (stdout discarded — an existence check would not have caught an import that dies at run time)" ;;
+    ok:retried) ok "vault-runnable" "vault.py list runs only after clearing PYTHONNOUSERSITE — a user-site install is hidden from the environment that runs the vault (unset it there)" ;;
+    missing:*) bad "vault-runnable" "python module '${VPROBE#missing:}' is missing — every vault command will fail (pip install ${VPROBE#missing:})" 0 ;;
+    fail:*) bad "vault-runnable" "vault.py list failed: ${VPROBE#fail:}" 0 ;;
+    *) warn "vault-runnable" "vault probe answered '$VPROBE'" ;;
+  esac
+fi
+
+# --- intake plugin (P-30) ---------------------------------------------------
+# How a password gets here at all: a private sheet (A, the recommended path) or
+# the local form (B). Counts, paths and "configured yes/no" only — never a sheet
+# id, title, range or any value.
+ICFG_PATH="${PU_CONFIG_FILE:-${PU_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pickle-ultra}/config.json}"
+ISHEET="$(pu_intake_sheet_configured "$ICFG_PATH" 2>/dev/null || echo no)"
+IPATH="$(pu_intake_path "$PU_HOME" "$ISHEET" 2>/dev/null || echo none)"
+GOG_BIN="${PU_GOG:-gog}"
+GOG_STATE="none"; command -v "$GOG_BIN" >/dev/null 2>&1 && GOG_STATE="$GOG_BIN"
+case "$IPATH" in
+  A) ok "intake" "path=A sheet=$ISHEET connector=$GOG_STATE (a sheet id, title or value is never printed here)" ;;
+  B) ok "intake" "path=B sheet=$ISHEET connector=$GOG_STATE — the local form is what a password handover uses" ;;
+  *) warn "intake" "path=unset — no way to hand over a password (extensions/vault-intake is missing)" ;;
+esac
 
 # --- outbound network -------------------------------------------------------
 HTTP=$(curl -sS -o /dev/null -m 10 -w '%{http_code}' https://example.com 2>/dev/null)

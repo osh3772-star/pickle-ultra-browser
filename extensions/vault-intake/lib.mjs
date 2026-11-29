@@ -286,6 +286,24 @@ export async function readSheet3(sheetId, rng, gogBin) {
   return { rows, code: null };
 }
 
+// ---------------------------------------------------------------- sheet file
+// A sheet id is a URL, not a secret, but a full id in a log says nothing a caller
+// needs: the first six characters are enough to tell two sheets apart.
+export function maskId(id) {
+  const s = String(id || "");
+  return s.length > 6 ? s.slice(0, 6) + "\u2026" : s;
+}
+
+// Permanent delete of the intake spreadsheet file (P-29). `--permanent` skips
+// the trash: a trashed file keeps its version history, and the point of the
+// delete is that the cleared password cell no longer exists anywhere.
+// There is no JSON body to parse, so the exit code is the verdict.
+export async function driveDelete(sheetId, gogBin) {
+  if (!sheetId) return "no-id";
+  const { code } = await runGog(["drive", "delete", sheetId, "--force", "--permanent"], gogBin);
+  return code;
+}
+
 export async function updateRange(sheetId, rng, values, gogBin, raw = true) {
   const args = ["sheets", "update", sheetId, rng, "--values-json", JSON.stringify(values)];
   if (raw) args.push("--input", "RAW");

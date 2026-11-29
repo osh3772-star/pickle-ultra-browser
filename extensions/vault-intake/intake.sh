@@ -5,6 +5,15 @@
 #   bash extensions/vault-intake/intake.sh --source sheet           # the private Google Sheet
 #   bash extensions/vault-intake/intake.sh --source file            # the local form (inbox.tsv / inbox.csv)
 #   bash extensions/vault-intake/intake.sh --source file --file P   # a specific returned form
+#   bash extensions/vault-intake/intake.sh --source sheet --delete-sheet
+#                                                     # intake, then delete the sheet FILE
+#                                                     # (a cleared cell stays in the sheet’s
+#                                                     #  version history; a deleted file does not)
+#   bash extensions/vault-intake/intake.sh --drop-sheet # delete the configured sheet FILE
+#                                                     # without an intake (giving up)
+# Only a sheet this tool created is ever deleted (config sheet_created=yes); a
+# sheet passed in with --sheet-id, or an older config without that field, is
+# refused with reason=user-sheet. --dry-run prints would=delete-sheet and stops.
 # (There is no --test mode. tests/test-intake-file.sh builds a throwaway vault and
 #  home, writes a form, fills it and runs this same command end to end.)
 #

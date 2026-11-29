@@ -3,7 +3,8 @@
 // fresh user, with nothing of this install hard-coded.
 //
 // What it runs (throwaway config, throwaway vault, REAL temporary spreadsheets
-// that are moved to the trash at the end):
+// that are deleted permanently at the end — a trashed file keeps its version
+// history, and those sheets held passwords on purpose):
 //
 //   profile A   10 sites, email-style usernames, 6 of them with a password
 //   profile B    8 sites, student-id usernames + social sign-in, 0 passwords
@@ -17,8 +18,9 @@
 //   4. two password cells filled by the user -> `intake-all --source sheet` moves
 //      them to the throwaway vault, clears the cells, read-back confirms
 //
-// Test values are fixed fake tokens, never printed. Cleanup: every sheet to the
-// trash, temp directories removed.
+// Test values are fixed fake tokens, never printed. Cleanup: every sheet is
+// deleted permanently (P-29: not the trash — a trashed file keeps its version
+// history) and the temp directories are removed.
 //
 //   node extensions/vault-intake/selftest-intake.mjs        (or bash .../selftest-intake.sh)
 //   node extensions/vault-intake/selftest-intake.mjs --keep # keep the temp dir for inspection
@@ -311,8 +313,17 @@ async function main(argv) {
   try {
     for (const prof of [PROFILE_A, PROFILE_B]) await profileCycle(r, prof, root);
   } finally {
-    for (const sid of r.sheets) await gog(["drive", "delete", sid, "--force"]);
-    if (r.sheets.length) console.log(`cleanup: sheets to trash=${r.sheets.length}`);
+    // P-29 (2026-11-29): a sheet this test created is deleted PERMANENTLY. A
+    // trashed file keeps its version history, and these sheets held passwords
+    // on purpose — leaving them recoverable for 30 days is the same gap the
+    // intake path just closed.
+    let deleted = 0;
+    for (const sid of r.sheets) {
+      const { code } = await gog(["drive", "delete", sid, "--force", "--permanent"]);
+      if (code) await gog(["drive", "delete", sid, "--force"]);   // never leave it behind
+      else deleted += 1;
+    }
+    if (r.sheets.length) console.log(`cleanup: sheets deleted=${deleted} trashed=${r.sheets.length - deleted}`);
     if (!opts.keep) fs.rmSync(root, { recursive: true, force: true });
     else console.log(`kept: ${root}`);
   }

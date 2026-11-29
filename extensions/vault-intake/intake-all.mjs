@@ -25,17 +25,31 @@
 //   note fallback=file reason=<read|config|gog>
 //   shredded file=<path> removed=<yes|no> attachments=<n> home=<n>
 //   fail code=<incomplete|site|chars|store|clear|read|range|config> row=<n> cleared=<yes|no>
+//   sheet deleted=yes id_masked=<first 6 chars…>      (only with --delete-sheet / --drop-sheet)
+//   sheet deleted=no reason=<rows-remaining|cleared-no|user-sheet|no-sheet-configured|delete-failed> [id_masked=]
+//
+// The sheet file (P-29): clearing a cell leaves the value in the sheet's VERSION
+// HISTORY. Only deleting the file removes it. So `--delete-sheet` deletes the
+// configured sheet after a clean intake, and `--drop-sheet` deletes it without
+// an intake. Both are opt-in, both refuse a sheet this tool did not create (the
+// config's `sheet_created` must be "yes"), and both refuse while any value is
+// still in the sheet (rows-remaining / cleared-no): deleting then would destroy
+// a password the caller never stored.
 //
 // Exit codes: 0 all rows handled · 1 any row failed
+// (a failed delete is a warning line, not an exit code: the values are already in
+//  the vault, and this CLI's exit code means "were the rows stored".)
 
 import fs from "node:fs";
 import path from "node:path";
 import {
   REPO,
   attachmentCopies,
+  driveDelete,
   formatOf,
   inboxPath,
   loadConfig,
+  maskId,
   normalizeSite,
   parseArgs,
   pythonBin,
@@ -43,13 +57,15 @@ import {
   readSheet3,
   runGog,
   runProcess,
+  saveConfig,
   shredFile,
   writeFormRows,
 } from "./lib.mjs";
 
 const USAGE =
   "intake-all.mjs [--source auto|sheet|file] [--file PATH] [--sheet-id ID] " +
-  "[--range RANGE] [--gog gog] [--attachments-dir DIR]";
+  "[--range RANGE] [--gog gog] [--attachments-dir DIR] " +
+  "[--delete-sheet] [--drop-sheet] [--dry-run]";
 
 const VAULT = process.env.PICKLE_ULTRA_VAULT || path.join(REPO, "agent-vault", "vault.py");
 
@@ -85,6 +101,13 @@ async function handleSheet(sheetId, rng, gogBin, tab) {
   if (got.code) return { rc: 0, code: got.code };
   let acted = 0;
   let rc = 0;
+  // Counters for the delete decision: `waiting` is a row the user has not filled
+  // yet (a site or username with no password), `failed` a stored row that did not
+  // land, `clearedNo` a row whose password could not be cleared from the sheet.
+  let stored = 0;
+  let waiting = 0;
+  let failed = 0;
+  let clearedNo = 0;
   for (let idx = 0; idx < got.rows.length; idx++) {
     const [siteRaw, userRaw, pwRaw] = got.rows[idx];
     const rowNo = idx + 2;
@@ -93,6 +116,7 @@ async function handleSheet(sheetId, rng, gogBin, tab) {
     if (!password) {
       // The username is pre-filled by the form itself, so an empty password
       // cell means "not filled in yet", not an error.
+      if ((siteRaw || "").trim() || user) waiting += 1;
       continue;
     }
     acted += 1;
@@ -106,15 +130,45 @@ async function handleSheet(sheetId, rng, gogBin, tab) {
     // clear the cells first, then report.
     const cleared = (await clearSheetRow(sheetId, rowNo, gogBin, tab)) ? "yes" : "no";
     if (failure) {
+      failed += 1;
+      if (cleared !== "yes") clearedNo += 1;
       console.log(`fail code=${failure} row=${rowNo} cleared=${cleared}`);
       rc = 1;
       continue;
     }
+    stored += 1;
     console.log(`ok site=${name} row=${rowNo} cleared=${cleared}`);
-    if (cleared !== "yes") rc = 1;
+    if (cleared !== "yes") { clearedNo += 1; rc = 1; }
   }
   if (acted === 0) console.log("skip empty");
-  return { rc, code: null };
+  return { rc, code: null, stored, waiting, failed, clearedNo };
+}
+
+// Delete the configured spreadsheet file itself and forget it in the config, so
+// the next status line honestly says "source=file". Guarded by the caller.
+async function deleteSheetFile(cfg, sheetId, gogBin) {
+  const code = await driveDelete(sheetId, gogBin);
+  if (code) {
+    console.log(`sheet deleted=no reason=delete-failed id_masked=${maskId(sheetId)}`);
+    return false;
+  }
+  const fresh = loadConfig();
+  for (const k of ["sheet_id", "sheet_url", "sheet_range", "sheet_title", "sheet_created"]) {
+    if (k in fresh) delete fresh[k];
+  }
+  saveConfig(fresh);
+  console.log(`sheet deleted=yes id_masked=${maskId(sheetId)}`);
+  return true;
+}
+
+// Who may be deleted: only a file this tool created. An adopted sheet
+// (--sheet-id), or a config written before `sheet_created` existed, is the
+// user's own file — the safe default is "we do not know, so we do not delete".
+function deleteGuard(cfg, sheetId, namedId) {
+  if (!sheetId) return "no-sheet-configured";
+  if (namedId && cfg.sheet_id && namedId !== cfg.sheet_id) return "user-sheet";
+  if (cfg.sheet_created !== "yes") return "user-sheet";
+  return "";
 }
 
 async function handleFile(file, attachmentsDir) {
@@ -224,6 +278,9 @@ async function main(argv) {
       range: "value",
       gog: "value",
       "attachments-dir": "value",
+      "delete-sheet": "flag",
+      "drop-sheet": "flag",
+      "dry-run": "flag",
     },
     USAGE
   );
@@ -241,8 +298,31 @@ async function main(argv) {
 
   const cfg = loadConfig();
   const sheetId = opts.sheet_id || cfg.sheet_id || "";
+  const guard = deleteGuard(cfg, sheetId, opts.sheet_id || "");
+  const wantsDelete = Boolean(opts.delete_sheet || opts.drop_sheet);
+
+  if (wantsDelete && opts.dry_run) {
+    // A dry run cannot know whether the rows will store, so it reports the
+    // guard it can know and nothing else.
+    console.log(
+      `dry-run would=delete-sheet id_masked=${maskId(sheetId)} guard=${guard || "ok"}`
+    );
+    return 0;
+  }
+
+  if (opts.drop_sheet) {
+    if (guard) {
+      console.log(`sheet deleted=no reason=${guard}${sheetId ? " id_masked=" + maskId(sheetId) : ""}`);
+      return 1;
+    }
+    return (await deleteSheetFile(cfg, sheetId, gogBin)) ? 0 : 1;
+  }
+
   let source = sourceArg;
   if (source === "auto") source = sheetId ? "sheet" : "file";
+  if (wantsDelete && source === "file") {
+    console.log(`sheet deleted=no reason=no-sheet-configured`);
+  }
 
   if (source === "sheet") {
     if (!sheetId) {
@@ -257,7 +337,25 @@ async function main(argv) {
       const tab = cfg.sheet_tab || "in";
       const rng = opts.range || cfg.sheet_range || tab + "!A2:C200";
       const got = await handleSheet(sheetId, rng, gogBin, tab);
-      if (got.code === null) return got.rc;
+      if (got.code === null) {
+        if (wantsDelete) {
+          // The file may go only when every value that was in it is either in
+          // the vault or still readable by its owner (nothing waiting, nothing
+          // failed, nothing left uncleared).
+          if (guard) {
+            console.log(`sheet deleted=no reason=${guard} id_masked=${maskId(sheetId)}`);
+          } else if (!got.stored) {
+            console.log(`sheet deleted=no reason=rows-remaining id_masked=${maskId(sheetId)}`);
+          } else if (got.waiting || got.failed) {
+            console.log(`sheet deleted=no reason=rows-remaining id_masked=${maskId(sheetId)}`);
+          } else if (got.clearedNo) {
+            console.log(`sheet deleted=no reason=cleared-no id_masked=${maskId(sheetId)}`);
+          } else {
+            await deleteSheetFile(cfg, sheetId, gogBin);
+          }
+        }
+        return got.rc;
+      }
       if (sourceArg !== "auto") {
         console.log("fail code=" + got.code);
         return 1;
