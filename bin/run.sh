@@ -4,6 +4,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/pu-config.sh"
+# "May this request be sent again?" (P-09): a lost answer to a click must not
+# become a second click. Pure functions, tested by tests/test-resend.sh.
+. "$HERE/resend-policy.sh"
 command -v node >/dev/null 2>&1 || \
   echo "run.sh: node not found — run pickle-bootstrap.sh first ($PU_TOOLS/node/bin)" >&2
 
@@ -12,10 +15,14 @@ usage() {
 run.sh <cmd>
   open <url>                  페이지 열기: 접근성 스냅샷 + %%MARK%%(ref·selector) + 판정 줄
   read <url>                  본문 읽기: 텍스트 + 판정 줄
+  open|read ... --compact     스냅샷 접기: 자식 텍스트 하나를 부모 줄로 (`role: text`)
+  open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
   click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
   type <url> <ref|css> <txt>  일반 텍스트 입력 (p.type, 비밀번호 필드는 거부)
   scroll <url> [n]            n회 스크롤(기본 5), 지연 로딩 본문 확보
   shot <url> <out.png>        뷰포트 PNG 저장, 경로·바이트 수
+  pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape] [--no-background] [--margin mm] [--scale n]
+                              페이지를 PDF로 인쇄 (Page.printToPDF), 경로·바이트·쪽수
   extract <url> <css>         매칭 요소 [i, ref, sel, text, href] JSON 한 줄 (최대 200)
   batch <steps.txt>           원본 batch 드라이버(단계별 %%BATCH-STEP%%, 끝에 %%BATCH%%)
   batch-urls <url-file>       URL 목록 → steps.txt 생성 후 batch (URL마다 판정 줄)
@@ -133,7 +140,7 @@ esac
 START=$(date +%s.%N)
 elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}'; }
 result_line() { # mode status code chars next [extra]
-  echo "%%CHAIN%% lane=L1 mode=${1} status=${2} code=${3} elapsed_s=$(elapsed) chars=${4}${6:+ ${6}} next=${5}"
+  echo "%%CHAIN%% lane=L1 mode=${1} status=${2} code=${3} elapsed_s=$(elapsed) chars=${4}${6:+ ${6}} next=${5}$(snap_extra_note)$(outcome_note)"
 }
 next_for_code() {
   case "$1" in
@@ -150,16 +157,49 @@ print("" if v is None else v)' "$1" "$2"; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
 
 run_client() {
-  local infile="$1" errf rc=0
+  # $2 is the resend class: readonly (default) or mutating. A read may be sent
+  # again after a lost answer; a click/type/press may not — the page would see
+  # it twice (two orders, two messages, two submissions). See resend-policy.sh.
+  local infile="$1" mode="${2:-readonly}" errf rc=0 dec
   errf=$(mktemp "$TMPDIR/err-XXXXXX.txt")
+  CLIENT_ERR=""; OUTCOME_UNKNOWN=""; RESENDED=""
   timeout $PICKLE_ULTRA_TIMEOUT node "$HERE/cdp-client.mjs" < "$infile" 2> "$errf" || rc=$?
-  if [ $rc -ne 0 ] && grep -qiE 'daemon\.sock|ECONNREFUSED' "$errf" 2>/dev/null; then
-    sleep 1; rc=0
-    timeout $PICKLE_ULTRA_TIMEOUT node "$HERE/cdp-client.mjs" < "$infile" 2> "$errf" || rc=$?
-  fi
-  [ -s "$errf" ] && cat "$errf" >&2
+  dec=$(pu_resend_decision "$mode" "$rc" "$(cat "$errf" 2>/dev/null || true)")
+  case "$dec" in
+    retry:*)
+      RESENDED=1
+      echo "run.sh: 데몬 연결 끊김 ($dec, mode=$mode) — 한 번 다시 보낸다" >&2
+      sleep 1; rc=0
+      timeout $PICKLE_ULTRA_TIMEOUT node "$HERE/cdp-client.mjs" < "$infile" 2> "$errf" || rc=$?
+      dec=$(pu_resend_decision "$mode" "$rc" "$(cat "$errf" 2>/dev/null || true)")
+      [ "$dec" = "no-retry:outcome_unknown" ] && OUTCOME_UNKNOWN=1
+      ;;
+    no-retry:outcome_unknown) OUTCOME_UNKNOWN=1 ;;
+  esac
+  [ -s "$errf" ] && { CLIENT_ERR="$(tail -c 4000 "$errf")"; cat "$errf" >&2; }
   rm -f "$errf"
   return $rc
+}
+# The request may have run and its answer was lost (P-09): the verdict line
+# says so with outcome_unknown=1 instead of claiming either way, and the command
+# is NOT re-sent.
+outcome_note() {
+  [ -n "${OUTCOME_UNKNOWN:-}" ] && printf ' outcome_unknown=1'
+  return 0
+}
+resent_note() {
+  [ -n "${RESENDED:-}" ] && printf ' resent=1'
+  return 0
+}
+# What snapshot compaction did (P-08), for the verdict line: `compact=1
+# folded=12 depth=2 depth_limited=1 dropped=37`. The counts ride here rather
+# than in the body because the body is what the caller reads as the page.
+snap_extra_note() {
+  [ -n "${RAW:-}" ] && [ -s "${RAW:-}" ] || return 0
+  local line
+  line=$(grep -m1 '^snap: ' "$RAW" 2>/dev/null || true)
+  [ -n "$line" ] && printf ' %s' "${line#snap: }"
+  return 0
 }
 
 # User-agent strings follow the host. A macOS or arm64 install used to announce
@@ -303,7 +343,31 @@ SETTLE_MS=${PU_SETTLE_MS:-4000}
 # ---------------------------------------------------------------- read / open
 if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   MODE=$1; shift
-  URL=${1:?usage: run.sh open|read <url>}
+  # --compact / --depth N (P-08): the snapshot's own size controls, accepted
+  # before or after the URL. Opt-in, because the historical line format is what
+  # snaptrim and every caller's before/after diff were written against.
+  SNAP_COMPACT=0; SNAP_DEPTH=""; ARGS=()
+  while [ $# -gt 0 ]; do
+    case "${1:-}" in
+      --compact) SNAP_COMPACT=1; shift ;;
+      --depth) SNAP_DEPTH=${2:-}; shift 2 ;;
+      --depth=*) SNAP_DEPTH=${1#--depth=}; shift ;;
+      *) ARGS+=("${1:-}"); shift ;;
+    esac
+  done
+  if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
+  URL=${1:?usage: run.sh open|read [--compact] [--depth N] <url>}
+  # Snapshot options, as the inside of `p.snapshot({...})`. Empty when neither
+  # flag is given, so the historical call is exactly what a caller who passes
+  # nothing gets.
+  SNAP_ARGS=""
+  [ "$SNAP_COMPACT" = "1" ] && SNAP_ARGS="${SNAP_ARGS}compact: true, "
+  if [ -n "$SNAP_DEPTH" ]; then
+    case "$SNAP_DEPTH" in
+      ''|*[!0-9]*) echo "run.sh: --depth 는 0 이상의 정수다: $SNAP_DEPTH" >&2; exit 2 ;;
+    esac
+    SNAP_ARGS="${SNAP_ARGS}depth: $SNAP_DEPTH, "
+  fi
   arm_idle
   URLJSON=$(jstr "$URL")
   TMPJS=$(mktemp "$TMPDIR/pu-XXXXXX.js")
@@ -351,7 +415,7 @@ $MARKJS
   if (t) { try { await t.finish({keep: [__page]}); } catch (e) {} }
 }
 EOF
-    run_client "$TMPJS" > "$RAW" || rc=$?
+    run_client "$TMPJS" readonly > "$RAW" || rc=$?
     if [ $rc -eq 0 ]; then
       python3 "$HERE/snaptrim.py" "$trim" < "$RAW" > "$OUT" || cp "$RAW" "$OUT"
     fi
@@ -360,8 +424,11 @@ EOF
 
   VIA=-
   SHORT_RATE=0
+  # The snapshot call with the caller's compaction flags spliced in; with no
+  # flags the expression is byte-for-byte the historical one.
+  snap_expr() { if [ -n "$SNAP_ARGS" ] || [ -n "$1" ]; then printf 'await p.snapshot({%s%s})' "$SNAP_ARGS" "$1"; else printf 'await p.snapshot()'; fi; }
   if [ "$MODE" = "read" ]; then
-    RC=0; run_attempt 'await p.snapshot({scope: "full_page"})' text || RC=$?
+    RC=0; run_attempt "$(snap_expr 'scope: "full_page", ')" text || RC=$?
     VIA=full
     CHARS=0; [ $RC -eq 0 ] && CHARS=$(wc -m < "$OUT")
     # A throttle page ("Sorry, we're not able to serve your requests this
@@ -373,12 +440,12 @@ EOF
       [ "$RATE_CHECK" = "F-RATE" ] && SHORT_RATE=1
     fi
     if [ "$SHORT_RATE" = 0 ] && { [ $RC -ne 0 ] || [ "$CHARS" -lt 100 ]; }; then
-      RC2=0; run_attempt 'await p.snapshot()' text || RC2=$?
+      RC2=0; run_attempt "$(snap_expr '')" text || RC2=$?
       CHARS2=0; [ $RC2 -eq 0 ] && CHARS2=$(wc -m < "$OUT")
       if [ $RC2 -eq 0 ] && [ "$CHARS2" -ge "$CHARS" ]; then RC=$RC2; CHARS=$CHARS2; VIA=viewport; fi
     fi
   else
-    RC=0; run_attempt 'await p.snapshot()' trim || RC=$?
+    RC=0; run_attempt "$(snap_expr '')" trim || RC=$?
     CHARS=0; [ $RC -eq 0 ] && CHARS=$(wc -m < "$OUT")
   fi
 
@@ -586,11 +653,16 @@ $DOMFACTSJS
   if (t) { try { await t.finish({keep: [__page]}); } catch (e) {} }
 }
 EOF
-    RC=0; run_client "$TMPJS" > "$RAW" || RC=$?
+    # click/type change the page: a lost answer must not become a second click
+    # (P-09). scroll/shot/extract are reads, but one tag for the group is the
+    # conservative side — the cost is a re-run the caller would have to do by
+    # hand anyway after an outcome_unknown.
+    RC=0; run_client "$TMPJS" mutating > "$RAW" || RC=$?
     if [ $RC -ne 0 ]; then
       CODE=F-NET; [ $RC -eq 124 ] && CODE=F-TIMEOUT
       head -20 "$RAW" >&2
-      result_line "$ACT" fail "$CODE" 0 none "url=$URL"
+      [ -n "${OUTCOME_UNKNOWN:-}" ] && echo "run.sh: 이 액션은 실행됐을 수 있다 (outcome_unknown) — 다시 보내지 않았다. 페이지를 읽어 사실을 확인하라" >&2
+      result_line "$ACT" fail "$CODE" 0 none "url=$URL$(resent_note)"
       exit 1
     fi
     NCHARS=$(jget "$META" chars); [ -n "$NCHARS" ] || NCHARS=0
@@ -632,6 +704,144 @@ EOF
     exit 0 ;;
 esac
 
+# ---------------------------------------------------------------- pdf (P-16)
+# `run.sh pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape]
+#                  [--no-background] [--margin mm] [--scale n]`
+#
+# The daemon has had pdf() (Page.printToPDF) since 2026-11-27 and no command used
+# it; the only way to reach it was -f. A PDF is the form a receipt, a boarding
+# pass or a government form comes in, so it belongs next to shot/read.
+#
+# A navigation that FAILED still leaves a document in the tab: Chrome's own
+# error page. Printing that as the caller's PDF is a silent lie — the file
+# exists, is a valid PDF, and says nothing about the page (measured 2026-11-29:
+# an unreachable URL produced a 19KB file reported as success). The same
+# chrome-error: guard the read path uses ends the command as F-NET instead.
+if [ "${1:-}" = "pdf" ]; then
+  shift
+  PAPER=a4; LAND=0; BG=1; MARGIN=""; SCALE=""; ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --paper) PAPER=${2:-}; shift 2 ;;
+      --paper=*) PAPER=${1#--paper=}; shift ;;
+      --landscape) LAND=1; shift ;;
+      --no-background) BG=0; shift ;;
+      --margin) MARGIN=${2:-}; shift 2 ;;
+      --margin=*) MARGIN=${1#--margin=}; shift ;;
+      --scale) SCALE=${2:-}; shift 2 ;;
+      --scale=*) SCALE=${1#--scale=}; shift ;;
+      -*) echo "run.sh: pdf: 알 수 없는 옵션 $1" >&2; exit 2 ;;
+      *) ARGS+=("$1"); shift ;;
+    esac
+  done
+  if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
+  URL=${1:?usage: run.sh pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape] [--no-background] [--margin mm] [--scale n]}
+  OUTPDF=${2:?usage: run.sh pdf <url> <out.pdf>}
+  case "$OUTPDF" in /*) ;; *) OUTPDF="$PWD/$OUTPDF" ;; esac
+  PDFDIR=$(dirname "$OUTPDF")
+  [ -d "$PDFDIR" ] || { echo "run.sh: pdf: 출력 디렉터리가 없다: $PDFDIR" >&2; exit 2; }
+  case "$PAPER" in
+    a4) PW=8.27; PH=11.69 ;;
+    letter) PW=8.5; PH=11 ;;
+    a3) PW=11.69; PH=16.54 ;;
+    *) echo "run.sh: pdf: --paper 은 a4|letter|a3 중 하나다 (받은 값: $PAPER)" >&2; exit 2 ;;
+  esac
+  case "$MARGIN" in ''|*[!0-9.]*) [ -z "$MARGIN" ] || { echo "run.sh: pdf: --margin 은 mm 숫자다" >&2; exit 2; } ;; esac
+  case "$SCALE" in ''|*[!0-9.]*) [ -z "$SCALE" ] || { echo "run.sh: pdf: --scale 은 0.1~2 숫자다" >&2; exit 2; } ;; esac
+  # The daemon sanitises the name itself, but a name built here keeps the
+  # heredoc free of a character class with backslashes (an unquoted heredoc eats
+  # one and ends the regex literal early — measured: SyntaxError from the daemon).
+  PDFNAME=$(printf '%s' "$(basename "$OUTPDF")" | tr -c 'A-Za-z0-9._-' '_')
+  # mm -> inch (CDP wants inches); empty stays empty so Chrome's default applies
+  if [ -n "$MARGIN" ]; then
+    PDFMARGIN=$(python3 -c 'import sys; print(round(float(sys.argv[1]) / 25.4, 4))' "$MARGIN")
+  else
+    PDFMARGIN=""
+  fi
+  arm_idle
+  TMPJS=$(mktemp "$TMPDIR/pdf-XXXXXX.js")
+  RES=$(mktemp "$TMPDIR/pdf-res-XXXXXX.json")
+  trap 'rm -f "$TMPJS" "$RES"' EXIT
+  cat > "$TMPJS" <<EOF
+const __fs = await import('node:fs');
+let t = null;
+let __page = null;
+const __out = { ok: false };
+try {
+  t = await taskSpace("pu-main");
+  const p = __page = await t.acquirePage("read");
+$UAJS
+  let __navErr = '';
+  try { await p.goto($(jstr "$URL")); } catch (e) {
+    const __m = String((e && e.message) || e);
+    if (/browser_socket_closed|page_session_gone|target_gone/.test(__m)) throw e;
+    if (/net::ERR|ERR_[A-Z_]+/.test(__m)) __navErr = __m;
+  }
+  // Same settle as open/read: wait for a body, then for it to stop growing.
+  {
+    const dl = Date.now() + $SETTLE_MS;
+    let prev = -1, same = 0;
+    while (Date.now() < dl) {
+      let n = 0;
+      try { n = await p.evaluate(() => (document.body ? (document.body.innerText || '').trim().length : 0)); } catch (e) {}
+      if (n >= 1500) break;
+      if (n >= 200 && n === prev) { if (++same >= 3) break; } else same = 0;
+      prev = n;
+      await new Promise(r => setTimeout(r, 150));
+    }
+  }
+  let __st = null;
+  try { __st = await p.evaluate(() => ({ url: location.href, title: document.title })); } catch (e) { __st = null; }
+  if (!__st || !__st.url || __st.url === 'about:blank') throw new Error('pdf_no_document: 페이지가 열리지 않았다 (about:blank)');
+  if (String(__st.url).indexOf('chrome-error:') === 0) __navErr = 'unreachable ' + __st.url;
+  if (__navErr) throw new Error('pdf_nav_failed: ' + __navErr);
+  const __r = await p.pdf({
+    printBackground: $([ "$BG" = 1 ] && echo true || echo false),
+    landscape: $([ "$LAND" = 1 ] && echo true || echo false),
+    paperWidth: $PW, paperHeight: $PH,
+    name: $(jstr "$PDFNAME"),
+$([ -n "$PDFMARGIN" ] && echo "    margin: $PDFMARGIN,")
+$([ -n "$SCALE" ] && echo "    scale: $SCALE,")
+  });
+  // The daemon writes into the state downloads dir; the caller's path is a copy
+  // so the file survives the daemon (and a --stop).
+  __fs.copyFileSync(__r.path, $(jstr "$OUTPDF"));
+  try { __fs.chmodSync($(jstr "$OUTPDF"), 0o644); } catch (e) {}
+  __out.ok = true; __out.bytes = __r.bytes; __out.from = __r.path; __out.url = __st.url;
+} catch (e) {
+  __out.ok = false; __out.error = String((e && e.message) || e).slice(0, 300);
+} finally {
+  try { __fs.writeFileSync($(jstr "$RES"), JSON.stringify(__out)); } catch (e) {}
+  if (t) { try { await t.finish({keep: [__page]}); } catch (e) {} }
+}
+if (!__out.ok) { console.error('run.sh-pdf: ' + (__out.error || 'unknown')); process.exitCode = 1; }
+EOF
+  PRC=0; run_client "$TMPJS" readonly > /dev/null || PRC=$?
+  PDFBYTES=0
+  [ -f "$OUTPDF" ] && PDFBYTES=$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$OUTPDF" 2>/dev/null || echo 0)
+  # A file that is not a PDF is worse than no file: check the magic bytes, not
+  # the size.
+  PDFMAGIC=0
+  if [ "${PDFBYTES:-0}" -gt 4 ]; then
+    head -c 5 "$OUTPDF" 2>/dev/null | grep -q '%PDF-' && PDFMAGIC=1
+  fi
+  PDFPAGES=""
+  if [ "$PDFMAGIC" = 1 ] && command -v pdfinfo >/dev/null 2>&1; then
+    PDFPAGES=$(pdfinfo "$OUTPDF" 2>/dev/null | sed -n 's/^Pages:[[:space:]]*//p' | head -1)
+  fi
+  if [ "$PDFMAGIC" != 1 ]; then
+    PERRO=$(jget "$RES" error)
+    echo "run.sh: PDF를 만들지 못했다 (rc=$PRC bytes=$PDFBYTES)${PERRO:+ — $PERRO}" >&2
+    PDFCODE=F-EMPTY
+    case "$PERRO" in *pdf_nav_failed*) PDFCODE=F-NET ;; esac
+    result_line pdf fail "$PDFCODE" 0 none "url=$URL pdf=0 path=$(basename "$OUTPDF") rc=$PRC"
+    exit 1
+  fi
+  echo "PDF $(basename "$OUTPDF") ($PDFBYTES bytes${PDFPAGES:+, pages=$PDFPAGES}) paper=$PAPER$([ "$LAND" = 1 ] && echo ' landscape=1')$([ "$BG" = 0 ] && echo ' background=0')${MARGIN:+ margin_mm=$MARGIN}${SCALE:+ scale=$SCALE}"
+  result_line pdf ok - 0 none "url=$URL pdf=$PDFBYTES path=$(basename "$OUTPDF") paper=$PAPER$([ "$LAND" = 1 ] && echo ' landscape=1')$([ "$BG" = 0 ] && echo ' background=0')${PDFPAGES:+ pages=$PDFPAGES}${MARGIN:+ margin_mm=$MARGIN}"
+  exit 0
+fi
+
 # ---------------------------------------------------------------- batch-urls
 if [ "${1:-}" = "batch-urls" ]; then
   shift
@@ -668,17 +878,29 @@ fi
 # ---------------------------------------------------------------- raw JS
 arm_idle
 if [ "${1:-}" = "-f" ]; then
-  RC=0; run_client "${2:?usage: run.sh -f <script.js>}" || RC=$?
-  result_line js "$([ $RC -eq 0 ] && echo ok || echo fail)" "$([ $RC -eq 124 ] && echo F-TIMEOUT || echo -)" 0 none
-  [ $RC -eq 0 ] && exit 0 || exit 1
+  # A script this tree did not write can do anything, so it is treated as
+  # mutating: an answer lost after sending is never re-sent (P-09).
+  RC=0; run_client "${2:?usage: run.sh -f <script.js>}" mutating || RC=$?
+  if [ $RC -eq 0 ]; then result_line js ok - 0 none; exit 0; fi
+  CODE="-"; [ $RC -eq 124 ] && CODE=F-TIMEOUT
+  [ "$CODE" = "-" ] && CODE=F-NET
+  result_line js fail "$CODE" 0 none
+  echo "run.sh: -f script failed (rc=$RC, $CODE)" >&2
+  [ -n "${OUTCOME_UNKNOWN:-}" ] && echo "run.sh: 이 스크립트는 실행됐을 수 있다 (outcome_unknown) — 다시 보내지 않았다. 바뀐 것이 있는지 직접 확인하라" >&2
+  exit 1
 fi
 if [ -n "${1:-}" ]; then
   TMPJS=$(mktemp "$TMPDIR/pu-XXXXXX.js")
   printf '%s\n' "$1" > "$TMPJS"
-  RC=0; run_client "$TMPJS" || RC=$?
+  RC=0; run_client "$TMPJS" mutating || RC=$?
   rm -f "$TMPJS"
-  result_line js "$([ $RC -eq 0 ] && echo ok || echo fail)" "$([ $RC -eq 124 ] && echo F-TIMEOUT || echo -)" 0 none
-  [ $RC -eq 0 ] && exit 0 || exit 1
+  if [ $RC -eq 0 ]; then result_line js ok - 0 none; exit 0; fi
+  CODE="-"; [ $RC -eq 124 ] && CODE=F-TIMEOUT
+  [ "$CODE" = "-" ] && CODE=F-NET
+  result_line js fail "$CODE" 0 none
+  echo "run.sh: inline script failed (rc=$RC, $CODE)" >&2
+  [ -n "${OUTCOME_UNKNOWN:-}" ] && echo "run.sh: 이 스크립트는 실행됐을 수 있다 (outcome_unknown) — 다시 보내지 않았다" >&2
+  exit 1
 fi
 usage >&2
 exit 2

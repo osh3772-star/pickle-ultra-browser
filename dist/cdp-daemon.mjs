@@ -7,6 +7,42 @@ import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, st
 import { join } from "node:path";
 import { homedir, hostname } from "node:os";
 import util from "node:util";
+
+// bin/snapfold.mjs
+var DEFAULT_MAX_TEXT_LEN = 200;
+function foldEntries(entries, opts = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  const maxLen = Math.max(1, Number(opts.maxTextLen == null ? DEFAULT_MAX_TEXT_LEN : opts.maxTextLen));
+  const out = [];
+  let folded = 0;
+  for (let i = 0; i < list.length; i++) {
+    const e = { ...list[i] };
+    let end = i + 1;
+    while (end < list.length && list[end].depth > e.depth) end++;
+    const span = list.slice(i + 1, end);
+    const only = span.length === 1 ? span[0] : null;
+    const foldable = !!only && only.depth === e.depth + 1 && only.role === "StaticText" && !e.name && !e.text && typeof only.name === "string" && only.name.trim() !== "" && only.name.length <= maxLen && (!only.states || only.states.length === 0) && !only.scope && !only.shadow && !only.closedShadow;
+    if (!foldable) {
+      out.push(e);
+      continue;
+    }
+    e.text = only.name;
+    out.push(e);
+    folded++;
+    i = end - 1;
+  }
+  return { entries: out, folded };
+}
+function limitDepth(entries, maxDepth) {
+  const list = Array.isArray(entries) ? entries : [];
+  const n = Math.max(0, Math.floor(Number(maxDepth)));
+  if (!Number.isFinite(n) || n < 0) return { entries: list, dropped: 0, limited: false };
+  const kept = list.filter((e) => e.depth <= n);
+  const dropped = list.length - kept.length;
+  return { entries: kept, dropped, limited: dropped > 0 };
+}
+
+// bin/cdp-daemon.mjs
 var STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), ".local", "share", "pickle-ultra-browser");
 var SOCK = join(STATE_DIR, "cdp-daemon.sock");
 var PIDFILE = join(STATE_DIR, "cdp-daemon.pid");
@@ -821,6 +857,7 @@ var PUPage = class {
     if (e.backendId) bracket.push("ref=" + e.backendId);
     bracket.push(...e.states);
     if (bracket.length) line += " [" + bracket.join(" ") + "]";
+    if (typeof e.text === "string" && e.text !== "") line += ": " + esc(e.text);
     return line;
   }
   // _subtreeEntries(entries, backendId): the entry for backendId plus
@@ -884,6 +921,10 @@ var PUPage = class {
   //   scope root renders at depth 0. (③)
   //   interactiveOnly: true — keep only interactive-role lines
   //   (indentation preserved). (③)
+  //   compact: true — fold a node's single text leaf onto its own line
+  //   (`role: text`) and drop the leaf line. (P-08)
+  //   depth: N — keep nodes down to depth N; deeper ones are dropped and the
+  //   header says how many (depth_limited=1). (P-08)
   // Lines carry a11y state tokens (iframe/focused/disabled/checked/
   // selected/expanded/collapsed/clickable) inside the [..] bracket,
   // after ref= when present. (⑤)
@@ -911,6 +952,22 @@ var PUPage = class {
       entries = entries.filter((e) => AX_INTERACTIVE_ROLES.has(e.role));
       scopeKey += "|io";
       notes.push("scope: interactive-only (" + entries.length + " entries)");
+    }
+    let foldStats = 0, depthDropped = 0;
+    if (opts.compact) {
+      const f = foldEntries(entries);
+      entries = f.entries;
+      foldStats = f.folded;
+      scopeKey += "|c";
+    }
+    if (opts.depth != null) {
+      const d = limitDepth(entries, opts.depth);
+      entries = d.entries;
+      depthDropped = d.dropped;
+      scopeKey += "|d" + Number(opts.depth);
+    }
+    if (opts.compact || opts.depth != null) {
+      notes.push("snap: compact=" + (opts.compact ? 1 : 0) + " folded=" + foldStats + (opts.depth != null ? " depth=" + Number(opts.depth) + " depth_limited=" + (depthDropped ? 1 : 0) + " dropped=" + depthDropped : ""));
     }
     const header = [];
     try {
@@ -1313,13 +1370,37 @@ var PUPage = class {
   }
   // --- PDF + annotated screenshot (2026-11-27) ---
   // pdf(opts): Page.printToPDF -> state downloads dir. Returns {path, bytes}.
+  // `margin` is applied to all four sides; a single side wins over it. Values
+  // are INCHES (CDP's unit); run.sh converts the caller's mm.
   async pdf(opts = {}) {
-    const r = await this.cdp("Page.printToPDF", {
+    const inch = (v) => {
+      const n = Number(v);
+      return v === void 0 || v === null || v === "" || !Number.isFinite(n) || n < 0 ? void 0 : n;
+    };
+    const params = {
       printBackground: opts.printBackground !== false,
       landscape: !!opts.landscape,
       paperWidth: Number(opts.paperWidth || 8.27),
       paperHeight: Number(opts.paperHeight || 11.69)
-    });
+    };
+    const margin = inch(opts.margin);
+    for (const [k, v] of Object.entries({
+      marginTop: inch(opts.marginTop),
+      marginBottom: inch(opts.marginBottom),
+      marginLeft: inch(opts.marginLeft),
+      marginRight: inch(opts.marginRight),
+      scale: inch(opts.scale)
+    })) {
+      if (v === void 0) continue;
+      params[k] = v;
+    }
+    if (margin !== void 0) {
+      if (params.marginTop === void 0) params.marginTop = margin;
+      if (params.marginBottom === void 0) params.marginBottom = margin;
+      if (params.marginLeft === void 0) params.marginLeft = margin;
+      if (params.marginRight === void 0) params.marginRight = margin;
+    }
+    const r = await this.cdp("Page.printToPDF", params);
     const buf = Buffer.from(r.data, "base64");
     mkdirSync(DL_DIR, { recursive: true });
     const name = (opts.name || "page-" + Date.now() + ".pdf").replace(/[\\/:*?"<>|]/g, "_");

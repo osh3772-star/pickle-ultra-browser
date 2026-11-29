@@ -30,6 +30,7 @@ import { spawn, execFile } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fingerprintOf as axFingerprintOf, gate as axGate, parseFingerprint } from './ax-hash.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HERE);
@@ -54,6 +55,10 @@ options:
   --skills-dir DIR  where <skill-id> folders live (default: $PICKLE_ULTRA_SKILLS_DIR or ./skills)
   --max-bytes N     cap the result JSON size by dropping extracted payloads
                     once it would exceed N bytes (default: 262144)
+  --require-fingerprint
+                    refuse to replay when the page is not the one the plan was
+                    recorded on (plan.page_fingerprint); without it a mismatch
+                    only shows as fingerprint.status in the result
   --quiet           no per-step notes on stderr
 
 A skill folder holds skill.json, plan.json (or the file named by skill.plan)
@@ -93,7 +98,7 @@ class CliError extends Error {
 // ---- args
 function parseArgs() {
   const argv = process.argv.slice(2);
-  const opt = { target: null, out: null, noLogin: false, list: false, help: false, quiet: false, skillsDir: SKILLS, maxBytes: 262144 };
+  const opt = { target: null, out: null, noLogin: false, list: false, help: false, quiet: false, requireFingerprint: false, skillsDir: SKILLS, maxBytes: 262144 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -110,6 +115,7 @@ function parseArgs() {
       if (!Number.isFinite(n) || n < 1024) throw new CliError('--max-bytes needs a number >= 1024', 'see --help');
       opt.maxBytes = n;
     } else if (a === '--no-login') opt.noLogin = true;
+    else if (a === '--require-fingerprint') opt.requireFingerprint = true;
     else if (a === '--quiet') opt.quiet = true;
     else if (a.startsWith('-')) throw new CliError(`unknown option: ${a}`, 'see --help');
     else if (opt.target === null) opt.target = a;
@@ -320,7 +326,20 @@ function validatePlan() {
     if (!pc || !postTypes.has(pc.type)) errors.push('unknown_postcondition:' + (pc && pc.type));
   }
 
-  notes.push(`skill=${skill.skillId || '-'}, steps=${steps.length}, paths=${allowed.size}, parameters=${Object.keys(parameters).length}`);
+  // P-19: page_fingerprint is the plan's record of the page it was made on
+  // (ax-hash.mjs). A value that cannot be read is refused here, before Chrome,
+  // rather than turning into a silent "no fingerprint": a hand-edited value
+  // must not be able to talk the gate out of comparing.
+  const fp = plan.page_fingerprint;
+  if (fp !== undefined && fp !== null) {
+    if (!parseFingerprint(fp)) errors.push('fingerprint_malformed:' + String(fp).slice(0, 40));
+  }
+  if (opt.requireFingerprint && !parseFingerprint(fp)) {
+    errors.push('fingerprint_missing' + (fp === undefined || fp === null ? '' : ' (page_fingerprint is not readable)'));
+  }
+
+  notes.push(`skill=${skill.skillId || '-'}, steps=${steps.length}, paths=${allowed.size}, parameters=${Object.keys(parameters).length}` +
+    (parseFingerprint(fp) ? ', fingerprint' : ''));
   return { errors: [...new Set(errors)], notes, params, expand };
 }
 
@@ -414,6 +433,19 @@ console.log(JSON.stringify(st));`);
   return JSON.parse(r.out.trim().split('\n').pop() || '{}');
 }
 
+// pageSnapshotText(): the accessibility snapshot of the tab the plan is acting
+// in, for the P-19 fingerprint. One daemon call on the SAME page — no second
+// browser, no second tab, no navigation. The tree is text, so what is hashed is
+// exactly what a caller would have read (run.sh read).
+async function pageSnapshotText() {
+  const r = await runInDaemon(`${PAGE}
+const snap = await p.snapshot({});
+console.log(JSON.stringify({ snap: String(snap || '') }));`);
+  if (r.code !== 0) throw new Error('daemon_error:' + (r.err || r.out).trim().slice(0, 300));
+  const res = JSON.parse(r.out.trim().split('\n').pop() || '{}');
+  return String(res.snap || '');
+}
+
 async function stepFetchExtract(step, params, expand, extractorSrc) {
   const fnSrc = extractorSrc[step.extractor];
   if (!fnSrc) throw new Error('extractor_not_found:' + step.extractor);
@@ -481,6 +513,11 @@ async function main() {
   const data = {};
   const session = { reused: null, login: 'skipped', loginMs: 0 };
   let apparentOrigin = null;
+  // P-19: the FIRST goto is the anchor page — the one the plan's fingerprint is
+  // about. The comparison happens before the next step acts, because the whole
+  // point is not to click the wrong element on a redesigned page.
+  let fpReport = null;
+  let fpChecked = false;
 
   for (const step of plan.steps) {
     const started = Date.now();
@@ -490,6 +527,19 @@ async function main() {
         if (st.url) apparentOrigin = new URL(st.url).origin;
         if (apparentOrigin !== new URL(plan.origin).origin) throw new Error('origin_redirected:' + st.url);
         steps.push({ id: step.id, op: step.op, ms: Date.now() - started, url: st.url });
+        if (!fpChecked && (plan.page_fingerprint !== undefined || opt.requireFingerprint)) {
+          fpChecked = true;
+          const snap = await pageSnapshotText();
+          const info = axFingerprintOf(snap);
+          const got = info.nodes ? info.value : null;
+          const g = axGate(plan.page_fingerprint, got, { require: opt.requireFingerprint });
+          fpReport = { status: g.status, expected: g.expected, actual: g.actual, value: got, anchor: step.id, nodes: info.nodes,
+            ...(g.reason ? { reason: g.reason } : {}), ...(g.expected_version ? { expected_version: g.expected_version, actual_version: g.actual_version } : {}) };
+          if (!g.ok) {
+            return finish({ ok: false, failure: g.failure || 'fingerprint_changed', fingerprint: fpReport,
+              asOf: nowKST(), plan: planMeta(), steps, session, ...(Object.keys(data).length ? { results: data } : {}) });
+          }
+        }
       } else if (step.op === 'auth_check') {
         let loggedIn = await checkSessionSignal();
         session.reused = loggedIn;
@@ -546,6 +596,7 @@ async function main() {
   return finish({
     ok,
     plan: planMeta(),
+    ...(fpReport ? { fingerprint: fpReport } : {}),
     ...base,
     results: data,
     summary: { steps: steps.length, targets: steps.reduce((n, s) => n + (s.targets || 0), 0), okTargets: steps.reduce((n, s) => n + (s.okTargets || 0), 0), htmlBytes: steps.reduce((n, s) => n + (s.htmlBytes || 0), 0) },

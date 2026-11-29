@@ -7,14 +7,14 @@
 import re
 import sys
 
-NODE_RE = re.compile(r'^(\s*)(• )?([A-Za-z][A-Za-z0-9]*)(?: "(.*)")?(?: \[[^\]]*\])?\s*$')
-REF_RE = re.compile(r'^(.*?)( \[[^\]]*\])\s*$')
+NODE_RE = re.compile(r'^(\s*)(• )?([A-Za-z][A-Za-z0-9]*)(?: "(.*)")?(?: \[[^\]]*\])?(?:: (.*))?\s*$')
+REF_RE = re.compile(r'^(.*?)( \[[^\]]*\])')
 
 class Node:
-    __slots__ = ('indent', 'bullet', 'role', 'name', 'ref', 'raw', 'children', 'extra')
-    def __init__(self, indent, bullet, role, name, ref, raw):
+    __slots__ = ('indent', 'bullet', 'role', 'name', 'ref', 'raw', 'children', 'extra', 'text')
+    def __init__(self, indent, bullet, role, name, ref, raw, text=''):
         self.indent = indent; self.bullet = bullet; self.role = role
-        self.name = name; self.ref = ref; self.raw = raw
+        self.name = name; self.ref = ref; self.raw = raw; self.text = text
         self.children = []; self.extra = []
 
 def parse(text):
@@ -32,7 +32,7 @@ def parse(text):
         content = line.strip()
         rm = REF_RE.match(content)
         ref = rm.group(2) if rm else ''
-        node = Node(indent, bool(m.group(2)), m.group(3), m.group(4) or '', ref, content)
+        node = Node(indent, bool(m.group(2)), m.group(3), m.group(4) or '', ref, content, m.group(5) or '')
         while stack and stack[-1].indent >= indent:
             stack.pop()
         if stack:
@@ -50,7 +50,10 @@ def trim_nodes(nodes):
         if n.role == 'ListMarker':
             continue
         n.children = trim_nodes(n.children)
-        if n.role == 'generic' and not n.name:
+        # A folded line (P-08 `compact`) carries its own text after ': '. It has
+        # no-name generic shape, but collapsing it would del the only copy of
+        # that text — the child line it came from no longer exists.
+        if n.role == 'generic' and not n.name and not n.text:
             out.extend(n.children)  # 래퍼를 접고 자식 승격
         else:
             out.append(n)
@@ -83,6 +86,10 @@ def node_text(n):
     parts = []
     if n.role == 'StaticText' and n.name:
         parts.append(unesc(n.name))
+    elif n.text:
+        # Folded text (P-08): the line's own text, never doubled with a name
+        # (foldEntries only folds when the name is empty).
+        parts.append(unesc(n.text))
     elif n.name and n.role not in ('generic',):
         # 이름 있는 노드: 자식 StaticText와 중복되면 한 번만 (공백 차이는 무시하고 비교)
         squash = lambda s: re.sub(r'\s+', '', s)

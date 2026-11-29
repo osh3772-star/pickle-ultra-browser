@@ -74,9 +74,26 @@ async function ensureDaemon() {
 
 async function sendAndStream(msg) {
   const sock = await tryConnect().catch(() => null);
-  if (!sock) throw new Error('cdp-client: connect daemon.sock failed (ECONNREFUSED)');
+  if (!sock) {
+    // Nothing was listening: the request never reached a daemon, so even a mutating
+    // command may be sent again (run.sh's resend policy reads this wording).
+    const e = new Error('cdp-client: connect-failed daemon.sock (ECONNREFUSED) — request not delivered');
+    e.notDelivered = true;
+    throw e;
+  }
   return new Promise((resolve, reject) => {
     let buf = '';
+    let settled = false;
+    let sent = false;
+    const settle = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    // After the write, a socket that goes away without a `done` does NOT tell us the
+    // script did not run — the daemon runs it in its own process. Saying so is the
+    // whole point (2026-11-29, P-09): run.sh must not re-send a click in this window.
+    const lost = (why) => {
+      const e = new Error('cdp-client: response-lost outcome_unknown=1 (' + why + ') — the request may have run');
+      e.outcomeUnknown = true;
+      return e;
+    };
     sock.on('data', chunk => {
       buf += chunk;
       let nl;
@@ -86,10 +103,24 @@ async function sendAndStream(msg) {
         let m; try { m = JSON.parse(line); } catch { continue; }
         if (m.type === 'out') process.stdout.write(m.text);
         else if (m.type === 'err') process.stderr.write(m.text);
-        else if (m.type === 'done') { sock.end(); resolve(m.code); }
+        else if (m.type === 'done') { settle(() => { sock.end(); resolve(m.code); }); }
       }
     });
-    sock.on('error', reject);
+    sock.on('error', (e) => {
+      if (settled) return;
+      if (!sent) {
+        const ne = new Error('cdp-client: connect-failed daemon.sock (' + String((e && e.code) || e) + ') — request not delivered');
+        ne.notDelivered = true;
+        settle(reject, ne);
+        return;
+      }
+      settle(reject, lost(String((e && e.code) || 'socket error')));
+    });
+    sock.on('close', () => {
+      if (settled) return;
+      settle(reject, sent ? lost('socket closed before done') : new Error('cdp-client: connect-failed daemon.sock (closed) — request not delivered'));
+    });
+    sent = true;
     sock.write(JSON.stringify(msg) + '\n');
   });
 }
@@ -118,6 +149,8 @@ try {
     process.exit(code);
   }
 } catch (e) {
-  console.error('cdp-client: ' + String(e && e.message || e));
-  process.exit(1);
+  console.error(String(e && e.message || e));
+  // 75: the request may have run (the caller must not re-send a mutating command).
+  // 69: nothing was listening, so it certainly did not run.
+  process.exit(e && e.outcomeUnknown ? 75 : (e && e.notDelivered ? 69 : 1));
 }

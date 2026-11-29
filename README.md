@@ -177,7 +177,41 @@ bin/selftest.sh
 
 # collect a list of URLs
 bin/run.sh batch-urls urls.txt
+
+# the same page with a smaller tree / shallower tree (fewer characters to carry)
+bin/run.sh open --compact https://example.com
+bin/run.sh open --depth 3 https://example.com
+
+# a page as PDF (receipts, boarding passes, government forms)
+bin/run.sh pdf https://example.com receipt.pdf --paper a4
 ```
+
+### Snapshot size controls (`--compact`, `--depth N`)
+
+The accessibility snapshot is the most expensive thing this tool hands back, so
+it has two size controls, both opt-in (the historical line format is what
+`bin/snaptrim.py` and every caller's before/after diff was written against):
+
+| flag | what it does |
+|---|---|
+| `--compact` | a node whose only child is a text leaf gets that text on its own line (`paragraph: Some text`) and the leaf line disappears. Not folded: a node that already has a name, a text longer than 200 characters, a leaf that carries a11y states or a frame/shadow scope, a node with two or more children |
+| `--depth N` | keep nodes down to depth N (the node at the cut keeps its line); deeper ones are dropped and counted |
+
+The verdict line carries what was cut — `compact=1 folded=12`,
+`depth=2 depth_limited=1 dropped=37` — so a missing line can be read as a fold
+or a depth cut instead of a missing element. A folded text node's `[ref]` goes
+with its line; a ref a caller already holds still works (refs are backend node
+ids). `--depth` is meant for `open` (structure); a depth that cuts the body
+below 100 characters on `read` is still reported as `F-EMPTY`.
+
+### PDF (`pdf`)
+
+`bin/run.sh pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape] [--no-background] [--margin mm] [--scale n]`
+prints the page through `Page.printToPDF` into the caller's path (the daemon
+writes a copy into its state `downloads/` dir). The file is checked by its magic
+bytes, not its size, and a URL that cannot be opened ends as `F-NET` with
+`pdf=0` and no file: printing Chrome's own error page as a valid PDF would be a
+file that exists, is well-formed, and says nothing about the page.
 
 ### Prebuilt bundles (`dist/`)
 
@@ -219,6 +253,12 @@ that died is cleared before launch when its owner is gone — else every launch 
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
 | `F-SELECTOR` | the ref or CSS selector matched nothing | `none` |
 | `F-DETECT` | the verdict engine failed (crash, empty or invalid JSON, unknown code) | `none` (report it; the page was not judged) |
+
+Two fields can ride on a line instead of a code: `outcome_unknown=1` means the
+request was **sent** and its answer was lost (the daemon may have run it) — a
+mutating command is never re-sent in that window, so a click cannot become two
+orders; `resent=1` says the command was sent a second time because nothing was
+listening on the socket the first time (so nothing had run).
 
 ## Plan Replay (site skills)
 
@@ -275,6 +315,23 @@ Output is one JSON line:
 when the result would be larger. `--no-login` refuses to fill anything and
 fails if the session is absent. The suite `bash tests/plan-guards.sh` proves the
 gate without a browser; `tests/run-tests.sh planguard` runs it with the rest.
+
+### Page fingerprint (`page_fingerprint`, `--require-fingerprint`)
+
+A plan says *what* to do; `plan.page_fingerprint` says *which page* it was
+recorded on (`bin/ax-hash.mjs`). It hashes the snapshot's structure — role, name
+and depth of each node, in document order — and deliberately leaves out `[ref]`
+(renumbers every call), `[scope]`/`[shadow]`/state tokens (move as the page is
+used) and the `title:`/`url:` header (a parameterized plan changes both).
+
+At the first `goto` the runner snapshots the page it landed on and reports
+`fingerprint{status,expected,actual,value,anchor,nodes}` — `value` is the full
+`ax:1:<hex>` to paste into the plan. A mismatch is **reported but
+not refused** unless `--require-fingerprint` is given, and only that flag turns
+`fingerprint_changed` / `fingerprint_version` / `fingerprint_missing` /
+`fingerprint_malformed` into a failed run (`ok:false`, exit 1) before any later
+step acts. A value that cannot be read is refused at validation time, before
+Chrome, so a hand-edited plan cannot talk the gate out of comparing.
 
 ## Credential vault
 

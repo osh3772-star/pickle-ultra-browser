@@ -52,6 +52,10 @@ import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, st
 import { join } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import util from 'node:util';
+// Snapshot compaction rules (P-08): single-text folding and --depth, kept in
+// their own module because they are the part that can be wrong in interesting
+// ways and this way tests/test-snapfold.sh checks them without a browser.
+import { foldEntries, limitDepth } from './snapfold.mjs';
 
 const STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), '.local', 'share', 'pickle-ultra-browser');
 const SOCK = join(STATE_DIR, 'cdp-daemon.sock');
@@ -850,12 +854,16 @@ class PUPage {
     const esc = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
     let line = '  '.repeat(e.depth) + e.role;
     if (e.name) line += ' "' + esc(e.name) + '"';
+    // A folded text leaf (P-08): the only child was a text node, so its text
+    // rides on this line after the bracket group — `paragraph: Some text`. Only
+    // name-less nodes fold (see snapfold.mjs), so this never repeats the name.
     // State tokens ride INSIDE the single bracket group (with ref=) so
     // snaptrim's line grammar keeps matching — see the AX_* comment.
     const bracket = [];
     if (e.backendId) bracket.push('ref=' + e.backendId);
     bracket.push(...e.states);
     if (bracket.length) line += ' [' + bracket.join(' ') + ']';
+    if (typeof e.text === 'string' && e.text !== '') line += ': ' + esc(e.text);
     return line;
   }
   // _subtreeEntries(entries, backendId): the entry for backendId plus
@@ -920,6 +928,10 @@ class PUPage {
   //   scope root renders at depth 0. (③)
   //   interactiveOnly: true — keep only interactive-role lines
   //   (indentation preserved). (③)
+  //   compact: true — fold a node's single text leaf onto its own line
+  //   (`role: text`) and drop the leaf line. (P-08)
+  //   depth: N — keep nodes down to depth N; deeper ones are dropped and the
+  //   header says how many (depth_limited=1). (P-08)
   // Lines carry a11y state tokens (iframe/focused/disabled/checked/
   // selected/expanded/collapsed/clickable) inside the [..] bracket,
   // after ref= when present. (⑤)
@@ -947,6 +959,24 @@ class PUPage {
       entries = entries.filter(e => AX_INTERACTIVE_ROLES.has(e.role));
       scopeKey += '|io';
       notes.push('scope: interactive-only (' + entries.length + ' entries)');
+    }
+    let foldStats = 0, depthDropped = 0;
+    if (opts.compact) {
+      const f = foldEntries(entries);
+      entries = f.entries; foldStats = f.folded;
+      scopeKey += '|c';
+    }
+    if (opts.depth != null) {
+      const d = limitDepth(entries, opts.depth);
+      entries = d.entries; depthDropped = d.dropped;
+      scopeKey += '|d' + Number(opts.depth);
+    }
+    // The header says the tree was compacted, with what it cost: a caller that
+    // reads the snapshot text (and run.sh, for the verdict line) can see that a
+    // missing line may be a fold or a depth cut instead of a missing element.
+    if (opts.compact || opts.depth != null) {
+      notes.push('snap: compact=' + (opts.compact ? 1 : 0) + ' folded=' + foldStats +
+        (opts.depth != null ? ' depth=' + Number(opts.depth) + ' depth_limited=' + (depthDropped ? 1 : 0) + ' dropped=' + depthDropped : ''));
     }
     const header = [];
     try {
@@ -1320,13 +1350,35 @@ class PUPage {
   }
   // --- PDF + annotated screenshot (2026-11-27) ---
   // pdf(opts): Page.printToPDF -> state downloads dir. Returns {path, bytes}.
+  // `margin` is applied to all four sides; a single side wins over it. Values
+  // are INCHES (CDP's unit); run.sh converts the caller's mm.
   async pdf(opts = {}) {
-    const r = await this.cdp('Page.printToPDF', {
+    const inch = (v) => {
+      const n = Number(v);
+      return v === undefined || v === null || v === '' || !Number.isFinite(n) || n < 0 ? undefined : n;
+    };
+    const params = {
       printBackground: opts.printBackground !== false,
       landscape: !!opts.landscape,
       paperWidth: Number(opts.paperWidth || 8.27),
       paperHeight: Number(opts.paperHeight || 11.69),
-    });
+    };
+    const margin = inch(opts.margin);
+    for (const [k, v] of Object.entries({
+      marginTop: inch(opts.marginTop), marginBottom: inch(opts.marginBottom),
+      marginLeft: inch(opts.marginLeft), marginRight: inch(opts.marginRight),
+      scale: inch(opts.scale),
+    })) {
+      if (v === undefined) continue;
+      params[k] = v;
+    }
+    if (margin !== undefined) {
+      if (params.marginTop === undefined) params.marginTop = margin;
+      if (params.marginBottom === undefined) params.marginBottom = margin;
+      if (params.marginLeft === undefined) params.marginLeft = margin;
+      if (params.marginRight === undefined) params.marginRight = margin;
+    }
+    const r = await this.cdp('Page.printToPDF', params);
     const buf = Buffer.from(r.data, 'base64');
     mkdirSync(DL_DIR, { recursive: true });
     const name = (opts.name || ('page-' + Date.now() + '.pdf')).replace(/[\\/:*?"<>|]/g, '_');

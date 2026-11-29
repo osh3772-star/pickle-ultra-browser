@@ -87,9 +87,26 @@ async function ensureDaemon() {
 }
 async function sendAndStream(msg) {
   const sock = await tryConnect().catch(() => null);
-  if (!sock) throw new Error("cdp-client: connect daemon.sock failed (ECONNREFUSED)");
+  if (!sock) {
+    const e = new Error("cdp-client: connect-failed daemon.sock (ECONNREFUSED) \u2014 request not delivered");
+    e.notDelivered = true;
+    throw e;
+  }
   return new Promise((resolve, reject) => {
     let buf = "";
+    let settled = false;
+    let sent = false;
+    const settle = (fn, v) => {
+      if (!settled) {
+        settled = true;
+        fn(v);
+      }
+    };
+    const lost = (why) => {
+      const e = new Error("cdp-client: response-lost outcome_unknown=1 (" + why + ") \u2014 the request may have run");
+      e.outcomeUnknown = true;
+      return e;
+    };
     sock.on("data", (chunk) => {
       buf += chunk;
       let nl;
@@ -106,12 +123,28 @@ async function sendAndStream(msg) {
         if (m.type === "out") process.stdout.write(m.text);
         else if (m.type === "err") process.stderr.write(m.text);
         else if (m.type === "done") {
-          sock.end();
-          resolve(m.code);
+          settle(() => {
+            sock.end();
+            resolve(m.code);
+          });
         }
       }
     });
-    sock.on("error", reject);
+    sock.on("error", (e) => {
+      if (settled) return;
+      if (!sent) {
+        const ne = new Error("cdp-client: connect-failed daemon.sock (" + String(e && e.code || e) + ") \u2014 request not delivered");
+        ne.notDelivered = true;
+        settle(reject, ne);
+        return;
+      }
+      settle(reject, lost(String(e && e.code || "socket error")));
+    });
+    sock.on("close", () => {
+      if (settled) return;
+      settle(reject, sent ? lost("socket closed before done") : new Error("cdp-client: connect-failed daemon.sock (closed) \u2014 request not delivered"));
+    });
+    sent = true;
     sock.write(JSON.stringify(msg) + "\n");
   });
 }
@@ -149,6 +182,6 @@ try {
     process.exit(code);
   }
 } catch (e) {
-  console.error("cdp-client: " + String(e && e.message || e));
-  process.exit(1);
+  console.error(String(e && e.message || e));
+  process.exit(e && e.outcomeUnknown ? 75 : e && e.notDelivered ? 69 : 1);
 }
