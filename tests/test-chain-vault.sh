@@ -5,12 +5,18 @@
 #
 # Requirement (2026-11-27): when agent-vault already holds a credential for the
 # host, chain.sh must not send the caller to the built-in browser. It reports
-# next=ultra-vault / exit 5 so the calling agent continues in this harness with
-# the vault. Without a stored credential the old target stays: exit 4,
-# next=builtin-browser-vault.
+# next=ultra-vault-login / exit 5 so the calling agent continues in this harness
+# with bin/vault-login.mjs. Without a stored credential the old target stays:
+# exit 4, next=builtin-browser-vault.
+#
+# Requirement (2026-11-29): the default skip list is sign-in/payment PATHS only
+# (*/login, */order, */checkout, */payment). A service root is never skipped,
+# because the profile may hold a live session; and with PU_AUTO_LOGIN=1 the
+# harness signs in by itself (vault-login.mjs) and re-judges L1.
 #
 # Cases: stored / not stored / different host / parent domain / AUTH_SKIP with
-# and without a credential / the stored value never appears in the output.
+# and without a credential / default path-only skip / auto login end-to-end /
+# the stored value never appears in the output.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TREE="$(dirname "$HERE")"
@@ -20,9 +26,12 @@ NODE="$(pu_node || true)"
 
 T="$(mktemp -d "$TMPDIR/cv-XXXXXX")" || exit 1
 SRV_PID=""
+LOGIN_PID=""
 cleanup() {
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
   [ -n "$SRV_PID" ] && wait "$SRV_PID" 2>/dev/null || true
+  [ -n "$LOGIN_PID" ] && kill "$LOGIN_PID" 2>/dev/null || true
+  [ -n "$LOGIN_PID" ] && wait "$LOGIN_PID" 2>/dev/null || true
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -45,17 +54,17 @@ for i in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 BASE="http://127.0.0.1:$(cat "$T/port")"
 PATHQ="/login"
 
-run_chain() { # extra env... -> sets OUT, RC
+run_chain() { # extra env... -> sets OUT, RC ; URL from $CHAIN_URL
   local -a envs=("$@")
-  OUT=$(env "${envs[@]}" PU_SETTLE="${PU_SETTLE:-800}" bash "$TREE/bin/chain.sh" read "$BASE/login" 2>/dev/null)
+  OUT=$(env "${envs[@]}" PU_SETTLE="${PU_SETTLE:-800}" bash "$TREE/bin/chain.sh" read "${CHAIN_URL:-$BASE/login}" 2>/dev/null)
   RC=$?
 }
 
 # 1. credential stored for this host
 run_chain PU_VAULT_DIR="$VAULT"
 line="$(printf '%s\n' "$OUT" | grep '^%%CHAIN%%' | tail -1)"
-if [ "$RC" = 5 ] && printf '%s' "$line" | grep -q 'next=ultra-vault'; then
-  ok vault-hit "exit 5 next=ultra-vault"
+if [ "$RC" = 5 ] && printf '%s' "$line" | grep -q 'next=ultra-vault-login'; then
+  ok vault-hit "exit 5 next=ultra-vault-login"
 else
   no vault-hit "rc=$RC line=$line"
 fi
@@ -83,7 +92,7 @@ if [ "$RC" = 4 ]; then ok vault-other-host "exit 4 (no match)"; else no vault-ot
 # 4. AUTH_SKIP: with a credential the lanes are tried instead of skipped
 run_chain PU_VAULT_DIR="$VAULT" PU_AUTH_SKIP=127.0.0.1
 line="$(printf '%s\n' "$OUT" | grep '^%%CHAIN%%' | tail -1)"
-if [ "$RC" = 5 ] && printf '%s' "$line" | grep -q 'next=ultra-vault'; then
+if [ "$RC" = 5 ] && printf '%s' "$line" | grep -q 'next=ultra-vault-login'; then
   ok auth-skip-vault "lanes tried, exit 5"
 else
   no auth-skip-vault "rc=$RC line=$line"
@@ -109,6 +118,46 @@ m=$(PU_VAULT_DIR="$V3" python3 "$TREE/bin/vault-match.py" shop.example.co.kr)
 printf 'y\n' | PU_VAULT_DIR="$V3" python3 "$TREE/agent-vault/vault.py" store example.co.kr --purpose "kr shop" >/dev/null
 m=$(PU_VAULT_DIR="$V3" python3 "$TREE/bin/vault-match.py" shop.example.co.kr)
 [ "$m" = "example.co.kr" ] && ok two-level-suffix "shop.example.co.kr -> example.co.kr" || no two-level-suffix "got '$m'"
+
+# 7. default skip list is path-only: a login wall at a non-login path still
+#    goes through the lanes (a service root is never skipped up front).
+CHAIN_URL="$BASE/dynamic-login"
+run_chain PU_VAULT_DIR="$T/empty-vault"
+line="$(printf '%s\n' "$OUT" | grep '^%%CHAIN%%' | tail -1)"
+if [ "$RC" = 4 ] && ! printf '%s' "$line" | grep -q 'lane=none' && printf '%s' "$line" | grep -q 'path=.*L1:F-AUTH'; then
+  ok service-root-tried "non-login path -> lanes tried ($line)"
+else
+  no service-root-tried "rc=$RC line=$line"
+fi
+
+# 8. the default list does cover */login: no credential -> no lane attempt
+CHAIN_URL="$BASE/login"
+run_chain PU_VAULT_DIR="$T/empty-vault"
+line="$(printf '%s\n' "$OUT" | grep '^%%CHAIN%%' | tail -1)"
+if [ "$RC" = 4 ] && printf '%s' "$line" | grep -q 'lane=none'; then
+  ok default-login-skip "*/login without credential -> lane=none exit 4"
+else
+  no default-login-skip "rc=$RC line=$line"
+fi
+
+# 9. PU_AUTO_LOGIN=1: the harness signs in through the vault, sets the cookie
+#    and re-judges L1 — the caller gets a normal next=none result.
+"$NODE" "$HERE/login-server.mjs" --port-file "$T/lport" --user alice --pw "$SECRET" > "$T/login.log" 2>&1 &
+LOGIN_PID=$!
+for i in $(seq 1 50); do [ -s "$T/lport" ] && break; sleep 0.1; done
+LURL="http://127.0.0.1:$(cat "$T/lport" 2>/dev/null)"
+V4="$T/vault4"; mkdir -p "$V4"
+PU_VAULT_DIR="$V4" python3 "$TREE/agent-vault/vault.py" init >/dev/null
+printf 'alice\t%s\n' "$SECRET" | PU_VAULT_DIR="$V4" python3 "$TREE/agent-vault/vault.py" store 127.0.0.1 --force --purpose "fixture login" >/dev/null
+CHAIN_URL="$LURL/login-cookie"
+run_chain PU_VAULT_DIR="$V4" PU_AUTO_LOGIN=1
+line="$(printf '%s\n' "$OUT" | grep '^%%CHAIN%%' | tail -1)"
+if [ "$RC" = 0 ] && printf '%s' "$line" | grep -q 'next=none' && printf '%s' "$line" | grep -q 'path=.*L1:vault-login'; then
+  ok auto-login "vault-login 자동 시도 -> L1 재판정 -> next=none"
+else
+  no auto-login "rc=$RC line=$line"
+fi
+if printf '%s' "$OUT" | grep -q "$SECRET"; then no auto-login-secret "the stored value appeared in output"; else ok auto-login-secret "value never printed during auto login"; fi
 
 echo "----"
 echo "test-chain-vault: PASS=$NP FAIL=$NF SKIP=$NS"

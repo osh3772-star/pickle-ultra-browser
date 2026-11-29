@@ -18,6 +18,16 @@
 //   GET  /captcha        login form that posts to /captcha/step1
 //   POST /captcha/step1  right credentials -> page with #captcha and 보안문자
 //   POST /captcha/step2  answer == --captcha -> 303 /home, else the captcha page
+//   GET  /login-two-step identifier screen only (#identifierId / #identifierNext)
+//   POST /login-two-step right id -> password screen (/login-two-step/pw)
+//   POST /login-two-step/pw  right credentials -> 303 /home, else the password page
+//   GET  /login-2fa      ordinary login form; a correct login lands on a
+//                        second-factor screen (2단계 인증, no password field)
+//   GET  /session        signed-in page with a logout link and no form at all
+//                        (the "profile already has cookies" case)
+//   GET  /login-cookie   login form; a successful POST stores a sid cookie and
+//                        from then on GET /login-cookie redirects to /home-cookie
+//                        (end-to-end proof for chain.sh PU_AUTO_LOGIN)
 //   GET  /escape         login form that posts to http://localhost:PORT/landed
 //   POST /landed         another host: a page with no password field
 //   GET  /journal        JSON of what was posted (path/method/host, hasPw) — no values
@@ -84,6 +94,43 @@ const foreignPage = page('다른 호스트', `
 <h1>다른 호스트의 화면</h1>
 <p>이 페이지는 로그인 대상과 다른 호스트에서 제공되었습니다. 여기에는 비밀번호 입력란이 없습니다.</p>`);
 
+// Two-step sign-in as Google/Microsoft present it: the identifier is asked on
+// its own screen and the password field only exists after that submit.
+const idStepPage = (err = '') => page('로그인', `
+<h1>로그인</h1>
+${err ? '<p>계정을 찾을 수 없습니다.</p>' : ''}
+<p>아이디를 입력하세요.</p>
+<form method="post" action="/login-two-step">
+  <input type="text" id="identifierId" name="id" autocomplete="username">
+  <button type="submit" id="identifierNext">다음</button>
+</form>`);
+
+const pwStepPage = (err = '') => page('로그인', `
+<h1>로그인</h1>
+${err ? '<p>아이디 또는 비밀번호가 맞지 않습니다.</p>' : ''}
+<p>비밀번호를 입력하세요.</p>
+<form method="post" action="/login-two-step/pw">
+  <input type="password" name="pw" autocomplete="current-password">
+  <button type="submit" id="passwordNext">다음</button>
+</form>`);
+
+// A second-factor screen: the password was accepted, a human still has to
+// approve. No password field, no captcha — only the text says so.
+const twoFactorPage = page('2단계 인증', `
+<h1>2단계 인증</h1>
+<p>계정 보호를 위해 Google에서 본인 확인을 진행합니다.</p>
+<p>휴대전화 알림에서 예를 탭한 다음 화면의 숫자를 탭하여 본인임을 인증하세요.</p>`);
+
+// No form at all: the saved profile is already signed in.
+const sessionPage = page('홈', `
+<h1>김테스트님, 안녕하세요</h1>
+<p>이미 로그인된 세션입니다. 비밀번호 입력란은 없습니다.</p>
+<p>이 화면은 저장된 쿠키 세션으로 바로 들어온 경우에 보이는 대시보드입니다. 최근 주문, 수강 중인 강좌,
+저장해 둔 문서 목록이 여기에 표시되며, 로그아웃 링크로 세션을 끝낼 수 있습니다.</p>
+<a href="/logout">로그아웃</a>`);
+
+let twoStepId = null;
+
 function form(res, body, code = 200) {
   res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   res.end(body);
@@ -129,6 +176,22 @@ const server = createServer(async (req, res) => {
       return redirect(res, '/login?error=1');
     }
     if (path === '/captcha/step1') return okCreds ? form(res, captchaForm('/captcha/step2')) : redirect(res, '/login?error=1');
+    if (path === '/login-two-step') {
+      // Identifier screen -> password screen. The id is kept server-side, as a
+      // real two-step flow does not resend it in the password form.
+      if (f.get('id') !== USER) return form(res, idStepPage('1'));
+      twoStepId = f.get('id');
+      return form(res, pwStepPage());
+    }
+    if (path === '/login-two-step/pw') {
+      return (twoStepId === USER && f.get('pw') === PW) ? redirect(res, '/home') : form(res, pwStepPage('1'));
+    }
+    if (path === '/login-2fa') return okCreds ? form(res, twoFactorPage) : redirect(res, '/login?error=1');
+    if (path === '/login-cookie') {
+      if (!okCreds) return redirect(res, '/login-cookie?error=1');
+      res.setHeader('set-cookie', 'sid=ok; Path=/; HttpOnly');
+      return redirect(res, '/home-cookie');
+    }
     if (path === '/captcha/step2') {
       return f.get('captcha') === CAPTCHA ? redirect(res, '/home') : form(res, captchaForm('/captcha/step2'));
     }
@@ -145,6 +208,14 @@ const server = createServer(async (req, res) => {
   if (path === '/login-slow') return form(res, loginForm('/login-slow'));
   if (path === '/home-slow') return form(res, slowHomePage);
   if (path === '/captcha') return form(res, loginForm('/captcha/step1'));
+  if (path === '/login-two-step') return form(res, idStepPage());
+  if (path === '/login-2fa') return form(res, loginForm('/login-2fa'));
+  if (path === '/login-cookie') {
+    if (/(?:^|;\s*)sid=ok(?:;|$)/.test(req.headers.cookie || '')) return redirect(res, '/home-cookie');
+    return form(res, loginForm('/login-cookie', url.searchParams.get('error') ? '1' : ''));
+  }
+  if (path === '/home-cookie') return form(res, sessionPage);
+  if (path === '/session') return form(res, sessionPage);
   if (path === '/escape') return form(res, loginForm(`http://localhost:${server.address().port}/landed`));
   if (path === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });

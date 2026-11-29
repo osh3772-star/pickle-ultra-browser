@@ -30,8 +30,10 @@ Related: [README](README.md) · [INSTALL](INSTALL.md) · [NOTICE-TO-USER](NOTICE
   password field), so a `-f` script cannot bypass the CLI check, and the typed text never
   appears in an error or a log.
 - It does not switch browsers by itself: `next=` is a signal for the calling agent. When the
-  vault already holds a credential for the host, the login wall reports `next=ultra-vault`
-  (exit 5) instead — the caller continues here with `vault.py use`.
+  vault already holds a credential for the host, the login wall reports
+  `next=ultra-vault-login` (exit 5) instead — the caller continues here with
+  `bin/vault-login.mjs`, and `PU_AUTO_LOGIN=1` lets chain.sh attempt it before
+  re-judging L1.
 - It does not sign in, pay, solve CAPTCHAs, or bypass bot walls. A `F-BOT`/`F-IP` verdict is
   the honest answer for a datacenter egress IP.
 - It does not touch the user's own browser profile. Its profile is `<tree>/.state/profile`.

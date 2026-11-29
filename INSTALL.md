@@ -271,6 +271,7 @@ localhost — real status codes, a JS-rendered page, login walls, a redirect —
 | `challenge`, `challenge-ja` | 3 | `F-BOT` |
 | `http-500` (L0 / chain) | 1 / 3 | `F-NET`, then `F-EMPTY` after L1 |
 | `login-wall`, `login-attrs`, `login-ja` (attribute spellings) | 4 | `F-AUTH` / `next=builtin-browser-vault` |
+| `login-wall` with a vault entry for the host | 5 | `F-AUTH` / `next=ultra-vault-login vault=<entry>` |
 | `js-rendered` | 0 | `path=L0:F-EMPTY>L1:ok` |
 | `dynamic-login` (password field created after load) | 4 | `F-AUTH` |
 | `empty-shell` | 3 | `F-EMPTY` |
@@ -291,12 +292,14 @@ nothing switches browsers automatically.
 | `none` | 0 / 1 | use the result / stop (transport failure, selector miss) |
 | `builtin-browser` | 3 | blocked or empty — read it in your own browser tool |
 | `builtin-browser-vault` | 4 | login wall and **no** credential in the vault for this host — your browser + `browser_fill_secret` |
-| `ultra-vault` | 5 | login wall **and** `agent-vault` holds a credential for this host (the line also carries `vault=<entry>`) — continue here: drive the login with an L1 `-f` script that gets the value from `python3 agent-vault/vault.py use <entry> -- …` |
+| `ultra-vault-login` | 5 | login wall **and** `agent-vault` holds a credential for this host (the line also carries `vault=<entry>`) — continue here: `bin/vault-login.mjs <url> <entry>` (add `--id-sel`/`--submit-sel` for Google-style two-step forms), or set `PU_AUTO_LOGIN=1` and let chain.sh attempt it before re-judging L1 |
 
 The vault check reads metadata only (`vault.py list`: name, purpose, stored date) and matches
 the host, the host without `www.`, and its registrable parent (`shop.example.co.kr` →
-`example.co.kr`). A host in `AUTH_SKIP_HOSTS` is no longer skipped when a credential exists:
-the lanes run first, because the profile may already hold a live session.
+`example.co.kr`). `AUTH_SKIP_HOSTS` defaults to sign-in/payment **paths**
+(`*/login,*/signin,*/order,*/checkout,*/payment`); a service root is never skipped, and a
+host in `AUTH_SKIP_HOSTS` is not skipped at all when a credential exists — the lanes run
+first, because the profile may already hold a live session.
 
 ### 6.4 The intake round trip (whichever path step 5 chose)
 

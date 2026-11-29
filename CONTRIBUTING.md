@@ -11,7 +11,7 @@ Small harness, small process. Before opening a pull request:
 3. No secret, real credential, cookie, account id or personal path in the diff. Grep for
    `/home/`, `/Users/`, `@`, and long random strings before you push.
 4. Keep the contract: every command ends with one `%%CHAIN%%` line and `next=` stays one of
-   `none`, `builtin-browser`, `builtin-browser-vault`, `ultra-vault` (exit `0/3/4/5`).
+   `none`, `builtin-browser`, `builtin-browser-vault`, `ultra-vault-login` (exit `0/3/4/5`).
    Adding a lane or an L2 is a design change, not a patch. The verdict must come from
    `bin/detect-page.py`, not from a new grep in a shell script.
 5. Keep the boundary: no password filling, no CAPTCHA solving, no WAF bypass. A test that

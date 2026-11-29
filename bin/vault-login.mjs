@@ -179,8 +179,11 @@ async function ensureDaemon() {
       detached: true, stdio: ['ignore', logFd, logFd], env: process.env,
     });
     child.unref();
-    for (let i = 0; i < 60; i++) {
-      await sleep(250);
+    // Cold start includes Chromium; on a small container that can take longer
+    // than the 15s the first version waited, and every later call then failed
+    // with "cannot connect to cdp-daemon.sock".
+    for (let i = 0; i < 120; i++) {
+      await sleep(500);
       try { const s = await tryConnect(); s.destroy(); return; } catch {}
     }
     throw new Error('vault-login: cannot connect to cdp-daemon.sock');
@@ -223,7 +226,11 @@ const detectState = () => {
   const textHead = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 400);
   const hasCaptchaText = /additional security verification|captcha|보안문자|자동입력방지|영수증.*(금액|위치|개수|물음)|receipt was created digitally/i.test(textHead);
   const isCaptcha = !!captchaInput || (!hasPasswordField && hasCaptchaText);
-  const isVerify = !hasPasswordField && !isCaptcha && /해외 로그인 차단|본인확인이 필요|인증번호를? 입력|verification code|overseas login/i.test(textHead);
+  // A second-factor screen is a hand-over, not a success: the password was
+  // accepted but a human still has to approve (phone prompt, code, device
+  // check). Google's "2단계 인증 / 기기 확인" page has no password field, so
+  // without these patterns it was reported as logged_in.
+  const isVerify = !hasPasswordField && !isCaptcha && /해외 로그인 차단|본인확인이 필요|인증번호를? 입력|verification code|overseas login|2단계 인증|2단계인증|기기 확인|본인임을 인증|two-step verification|2-step verification|two-factor|device check|tap yes|알림에서 예를 탭/i.test(textHead);
   return { url: location.href, title: document.title, hasPasswordField, authedSignal, isCaptcha, isVerify, textHead };
 };
 `;
@@ -331,7 +338,7 @@ console.log(JSON.stringify({ ok: true, status: 'logged_in', after: pubAfter(afte
   : `
 const { execFileSync } = await import('node:child_process');
 const fs = await import('node:fs');
-const CFG = ${JSON.stringify({ url, site, vaultPy: VAULT_PY, idSel, pwSel, submitSel, captchaSel, absShot, shotPath, spaceName, absWaitAnswer, absStateFile, waitTimeout, settleMs: settleTimeout * 1000 })};
+const CFG = ${JSON.stringify({ url, site, vaultPy: VAULT_PY, vaultDir: process.env.PU_VAULT_DIR || process.env.PICKLE_ULTRA_VAULT_DIR || '', idSel, pwSel, submitSel, captchaSel, absShot, shotPath, spaceName, absWaitAnswer, absStateFile, waitTimeout, settleMs: settleTimeout * 1000 })};
 ${DETECT_FN}
 ${SAFE_FN}
 const saveShot = (b64) => {
@@ -453,7 +460,7 @@ try {
   const raw = execFileSync('python3', [
     CFG.vaultPy, 'use', '--via', 'stdin', CFG.site, '--',
     process.execPath, '-e', 'process.stdin.pipe(process.stdout)'
-  ], { encoding: 'utf8' });
+  ], { encoding: 'utf8', env: CFG.vaultDir ? Object.assign({}, process.env, { PU_VAULT_DIR: CFG.vaultDir }) : process.env });
   let username = '', password = '';
   const trimmed = raw.replace(/\\r?\\n$/, '');
   if (trimmed.startsWith('{')) {
@@ -487,7 +494,15 @@ try {
       const idEl = c.idSel ? document.querySelector(c.idSel) : pick([
         ...document.querySelectorAll('input[type="text"], input[type="email"], input:not([type])')
       ].filter(el => el !== pwEl && !/search|query/i.test((el.name || '') + ' ' + (el.id || ''))));
-      if (!pwEl) return { ok: false, beforeUrl: location.href };
+      if (!pwEl) {
+        // Two-step sign-in (Google, Microsoft): the identifier is asked on its
+        // own screen and the password screen only appears after a submit.
+        // Report which half is on screen so the caller can stage the form
+        // instead of failing with login_fields_not_found.
+        if (!idEl) return { ok: false, beforeUrl: location.href };
+        idEl.value = ''; idEl.focus();
+        return { ok: true, hasId: true, needsIdStep: true, beforeUrl: location.href };
+      }
       if (idEl) { idEl.value = ''; idEl.focus(); }
       return { ok: true, hasId: !!idEl, beforeUrl: location.href };
     }, CFG);
@@ -495,6 +510,44 @@ try {
     if (focusId.hasId) {
       await p.cdp('Input.insertText', { text: username });
       await new Promise(r => setTimeout(r, 150));
+    }
+    // Two-step sign-in: submit the identifier screen, then wait for the
+    // password screen before typing the password. Without this the run ends
+    // with login_fields_not_found on Google-style forms.
+    if (focusId.needsIdStep) {
+      const advanced = await p.evaluate((c) => {
+        const visible = (el) => {
+          if (!el) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const sub = c.submitSel ? document.querySelector(c.submitSel) : null;
+        const btn = sub || document.getElementById('identifierNext')
+          || [...document.querySelectorAll('button[type="submit"], input[type="submit"]')].find(visible);
+        if (!btn) return false;
+        btn.click();
+        return true;
+      }, CFG).catch(() => false);
+      if (!advanced) await p.press('Enter').catch(() => {});
+      const pwDeadline = Date.now() + 20000;
+      let pwReady = false;
+      while (Date.now() < pwDeadline) {
+        await new Promise(r => setTimeout(r, 500));
+        pwReady = await p.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
+          .some((el) => {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          })).catch(() => false);
+        if (pwReady) break;
+      }
+      if (!pwReady) {
+        const st = await p.evaluate(detectState).catch(() => null);
+        return { ok: false, status: 'password_step_not_found', beforeUrl: st ? st.url : '', after: st ? pubAfter(st) : null };
+      }
     }
     await p.evaluate((c) => {
       const vis = (el) => {
@@ -538,8 +591,18 @@ try {
 
   const fillResult = await fillAndSubmit();
   if (!fillResult || !fillResult.ok) {
+    // No form to fill: the saved profile may already be signed in (cookies),
+    // which is the state the chain should use before any sign-in. A page with
+    // no password field, no identifier field and no sign-in URL is a session.
+    const st = await p.evaluate(detectState).catch(() => null);
+    const stillOnForm = !st || st.hasPasswordField || st.authedSignal === false && /signin|ServiceLogin|identifier|passwd|로그인/i.test(String(st.url || ''));
     password = '';
-    console.log(JSON.stringify({ ok: false, status: 'login_fields_not_found', fillResult }));
+    if (st && !stillOnForm) {
+      writeState({ ok: true, status: 'already_signed_in', after: st });
+      console.log(JSON.stringify({ ok: true, status: 'already_signed_in', site: CFG.site, after: pubAfter(st) }));
+      return;
+    }
+    console.log(JSON.stringify({ ok: false, status: 'login_fields_not_found', fillResult, after: st ? pubAfter(st) : null }));
     return;
   }
 
@@ -635,6 +698,54 @@ try {
     writeState({ ok, status: ok ? 'logged_in' : 'login_failed', after });
     console.log(JSON.stringify({ ok, status: ok ? 'logged_in' : 'login_failed', beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
     return;
+  }
+  // Second factor (Google "2단계 인증 / 기기 확인", SMS code, device prompt).
+  // With --wait-answer-file the bridge lets the user type a code; without one
+  // — a phone "tap to approve" prompt — the page is kept and handed over with a
+  // screenshot instead of being reported as logged_in or login_failed.
+  if (after.isVerify) {
+    let attempt = 1;
+    const deadline = Date.now() + CFG.waitTimeout * 1000;
+    while (after.isVerify && CFG.absWaitAnswer && Date.now() < deadline) {
+      const b64 = await p.screenshot();
+      saveShot(b64);
+      writeState({ ok: false, status: 'verify', attempt, screenshot: CFG.shotPath, after });
+      let ans = null;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(CFG.absWaitAnswer)) {
+          const txt = fs.readFileSync(CFG.absWaitAnswer, 'utf8').trim();
+          try { fs.unlinkSync(CFG.absWaitAnswer); } catch {}
+          if (txt) { ans = txt; break; }
+        }
+        await new Promise(r => setTimeout(r, 500));
+      }
+      if (!ans) {
+        password = '';
+        writeState({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after });
+        console.log(JSON.stringify({ ok: false, status: 'verify_timeout', screenshot: CFG.shotPath, after: pubAfter(after) }));
+        return;
+      }
+      await submitCaptchaOnPage(p, ans);
+      await handleInsecureForm(p);
+      after = await settleAfterSubmit(CFG.settleMs);
+      const escV = afterProblem(after.url, CFG.site);
+      if (escV && escV !== 'chrome_error' && escV !== 'blank_page') {
+        password = '';
+        writeState({ ok: false, status: 'origin_mismatch', reason: escV, after });
+        console.log(JSON.stringify({ ok: false, status: 'origin_mismatch', reason: escV,
+          site: CFG.site, after: pubAfter(after) }));
+        return;
+      }
+      attempt += 1;
+    }
+    if (after.isVerify) {
+      keepForCaptcha = true;
+      const b64 = await p.screenshot();
+      saveShot(b64);
+      writeState({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, after });
+      console.log(JSON.stringify({ ok: false, status: 'verify', space: CFG.spaceName, screenshot: CFG.shotPath, beforeUrl: sanitizeUrl(fillResult.beforeUrl), after: pubAfter(after) }));
+      return;
+    }
   }
   password = '';
   if (after.isCaptcha) {

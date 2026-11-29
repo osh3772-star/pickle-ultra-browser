@@ -24,17 +24,23 @@ to its user right away.
   %%CHAIN%% lane=L1 mode=read status=ok code=- elapsed_s=6.1 chars=912 next=none
   %%CHAIN%% lane=L1 status=fail code=F-BOT chars=128 elapsed_s=7.9 next=builtin-browser
   %%CHAIN%% lane=L0 status=skip code=F-AUTH chars=22 elapsed_s=0.3 next=builtin-browser-vault
+  %%CHAIN%% lane=L1 status=skip code=F-AUTH chars=64 elapsed_s=9.2 path=L1:F-AUTH next=ultra-vault-login vault=naver.com
   ```
 
   `next=` is the whole contract: `none` (use the result), `builtin-browser`
   (blocked or empty — hand the URL to the host agent's own browser),
   `builtin-browser-vault` (login or checkout, and the vault has **no** credential
   for that host — the host agent's browser plus its secret-filling tool), or
-  `ultra-vault` (login wall, but `agent-vault` already holds a credential for that
-  host — the calling agent continues **in this harness**: log in with
-  `agent-vault/vault.py use` through an L1 `-f` script instead of switching
-  browsers). Exit codes: `0` ok, `3` browser hand-over, `4` vault hand-over,
-  `5` ultra-vault hand-over, `1` failed.
+  `ultra-vault-login` (login wall, but `agent-vault` already holds a credential for
+  that host — the calling agent continues **in this harness**: `bin/vault-login.mjs`
+  signs in with the stored value, and with `PU_AUTO_LOGIN=1` chain.sh attempts it by
+  itself before re-judging L1). Exit codes: `0` ok, `3` browser hand-over, `4` vault
+  hand-over, `5` ultra-vault-login hand-over, `1` failed.
+
+  What never goes to the built-in browser first: a **service root**
+  (a university LMS, a portal, a shopping site, …). Only sign-in/payment paths
+  (`*/login`, `*/order`, `*/checkout`, `*/payment`) are skipped up front, so a live
+  cookie session in the profile is used instead of being thrown away.
 
   `next=` is a *signal to the calling agent*, never an automatic switch: nothing
   in this tree can call the host agent's browser tools, and it does not try.
@@ -59,11 +65,13 @@ to its user right away.
 
 ## What this is not
 
-- **Not a login, payment, or hand-over browser.** Passwords, TOTP codes, card numbers and
-  anything that needs the human (2FA, security keyboards, CAPTCHA) belong to the host
-  agent's own browser and its `browser_fill_secret`-style tool. This harness refuses to
-  fill a password field at all (`type` on `input[type=password]` ends in
-  `code=F-AUTH next=builtin-browser-vault`).
+- **Not a payment or hand-over browser.** Card numbers and anything that needs the human
+  (2FA approval, security keyboards, CAPTCHA) belong to the host agent's own browser and
+  its `browser_fill_secret`-style tool. This harness never takes a password from the
+  command line (`type` on `input[type=password]` ends in `code=F-AUTH`); the only signer-in
+  is `bin/vault-login.mjs`, which reads the value from `agent-vault` inside the daemon and
+  never prints it. A second-factor screen is reported as `status=verify` with a screenshot,
+  not called a success.
 - **Not a WAF bypass.** The exit IP is a datacenter address, so a Cloudflare Managed
   Challenge usually cannot be passed. That is reported as `F-BOT`/`F-IP`, not worked around.
 - **Not a downloader / PDF printer / element-screenshot tool.** The daemon sees download
@@ -110,7 +118,7 @@ The intake bundles still use this tree's `agent-vault/vault.py`, `gog` and `.sh`
 | `F-BOT` | human-check page (Managed Challenge, Turnstile, "Just a moment") | `builtin-browser` |
 | `F-IP` | IP/region block (403, 429, "Access denied", error 1020) | `builtin-browser` |
 | `F-EMPTY` | body under 100 characters | `builtin-browser` |
-| `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault` (exit 5) when the vault holds a credential for the host |
+| `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault-login` (exit 5) when the vault holds a credential for the host |
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
 | `F-SELECTOR` | the ref or CSS selector matched nothing | `none` |
 | `F-DETECT` | the verdict engine failed (crash, empty or invalid JSON, unknown code) | `none` (report it; the page was not judged) |
@@ -255,7 +263,7 @@ Install configuration (sheet id, agent name) lives in
 
 **피클 울트라 브라우저**는 AI 에이전트가 자기 샌드박스 안에서 페이지를 **읽고·모으고·가볍게
 조작**하는 헤드리스 브라우저 하네스입니다. chromium을 raw CDP로 직접 몰고, 명령마다 판정 한 줄
-(`%%CHAIN%% … next=none|builtin-browser|builtin-browser-vault`)을 남겨 에이전트가 다음 수를
+(`%%CHAIN%% … next=none|builtin-browser|builtin-browser-vault|ultra-vault-login`)을 남겨 에이전트가 다음 수를
 스스로 정합니다.
 
 - **하는 일**: `read`/`open`/`click`/`type`/`scroll`/`shot`/`extract`/배치, 3레인(무브라우저 curl →

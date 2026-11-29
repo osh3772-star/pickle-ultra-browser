@@ -7,7 +7,7 @@
 
 Used by bin/chain.sh to decide the hand-off target of a login wall:
 with a stored credential the caller can continue in this harness
-(next=ultra-vault); without one the built-in browser + vault tool must
+(next=ultra-vault-login); without one the built-in browser + vault tool must
 take over (next=builtin-browser-vault).
 
 Only metadata is read: `agent-vault/vault.py list` prints name, purpose and

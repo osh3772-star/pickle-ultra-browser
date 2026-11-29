@@ -10,6 +10,10 @@
 #     refused as origin_mismatch before anything is opened
 #   * a symlink at --state-file / --wait-answer-file is refused
 #   * right credentials -> status=logged_in; wrong ones -> login_failed
+#   * two-step sign-in (identifier screen, then password) -> logged_in, with the
+#     identifier posted alone first
+#   * a profile that is already signed in (no form) -> already_signed_in
+#   * a second-factor screen -> status=verify, never logged_in
 #   * a dashboard that still carries an off-canvas/faded login panel is a
 #     success, not login_failed — and a slow POST is waited for, not judged
 #     at one fixed instant
@@ -154,6 +158,60 @@ else
     ok query-stripped "URL query dropped from output and state"
   else
     no query-stripped "the token appeared in output/state"
+  fi
+
+  # --- two-step sign-in (identifier screen first, then password) -----------
+  # Google/Microsoft: the password field does not exist until the identifier
+  # screen is submitted. Without the needsIdStep path this ended in
+  # login_fields_not_found.
+  curl -s "$BASE/reset" >/dev/null 2>&1 || true
+  run_login "$BASE/login-two-step" 127.0.0.1 --id-sel "#identifierId" --submit-sel "#identifierNext"
+  if [ "$RC" -eq 0 ] && has "$OUT" '"status":"logged_in"'; then
+    ok two-step-login "identifier screen -> password screen -> logged_in"
+  else
+    no two-step-login "rc=$RC out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+  J="$(curl -s "$BASE/journal" 2>/dev/null || true)"
+  STAGES=$(printf '%s' "$J" | python3 -c 'import json,sys
+try:
+    r=json.load(sys.stdin).get("requests",[])
+except Exception:
+    print("unparsed"); raise SystemExit
+if len(r)!=2: print("count=%d"%len(r)); raise SystemExit
+print("%s id=%s pw=%s | %s id=%s pw=%s" % (r[0]["path"], r[0]["hasId"], r[0]["hasPw"], r[1]["path"], r[1]["hasId"], r[1]["hasPw"]))' 2>/dev/null || true)
+  if [ "$STAGES" = "/login-two-step id=True pw=False | /login-two-step/pw id=False pw=True" ]; then
+    ok two-step-stages "id posted alone, then the password on its own screen"
+  else
+    no two-step-stages "stages=$STAGES"
+  fi
+  if ! has "$OUT" "$SECRET" && ! has "$J" "$SECRET"; then
+    ok two-step-secret-hidden "password never printed"
+  else
+    no two-step-secret-hidden "the fixture password appeared in output/journal"
+  fi
+
+  # --- already signed in (a live profile, no form on the page) -------------
+  run_login "$BASE/session" 127.0.0.1 --state-file "$T/session.json"
+  if [ "$RC" -eq 0 ] && has "$OUT" '"status":"already_signed_in"'; then
+    ok already-signed-in "no form + logout link -> status=already_signed_in"
+  else
+    no already-signed-in "rc=$RC out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+
+  # --- second factor is a hand-over, not a success -------------------------
+  # The real Google run landed on "2단계 인증 / 기기 확인" and was reported as
+  # logged_in: a phone-approval screen has no password field, so the old rule
+  # called it a session. It must come back as verify, with the page kept.
+  run_login "$BASE/login-2fa" 127.0.0.1 --shot "$T/2fa.png" --state-file "$T/2fa.json"
+  if [ "$RC" -eq 0 ] && has "$OUT" '"status":"verify"' && ! has "$OUT" '"status":"logged_in"'; then
+    ok second-factor "2단계 인증 screen -> status=verify (not logged_in)"
+  else
+    no second-factor "rc=$RC out=$(printf '%s' "$OUT" | head -c 400)"
+  fi
+  if [ -f "$T/2fa.png" ] && [ "$(stat -c '%a' "$T/2fa.png" 2>/dev/null)" = "600" ]; then
+    ok verify-shot-mode "2FA screenshot is 0600"
+  else
+    no verify-shot-mode "mode=$(stat -c '%a' "$T/2fa.png" 2>/dev/null || echo missing)"
   fi
 
   # --- a dashboard that also carries a parked / faded login panel ----------

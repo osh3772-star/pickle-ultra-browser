@@ -3,20 +3,27 @@
 #   chain.sh read <url>   L0(curl) → L1(raw CDP)
 #   chain.sh open <url>   L1만
 #
-# 진입 분류(먼저): 로그인·결제·사용자 동반 흐름이면 레인을 아예 타지 않는다.
+# 진입 분류(먼저): 로그인·주문·결제 **전용 경로**면 레인을 아예 타지 않는다.
 #   → %%CHAIN%% lane=none status=skip code=F-AUTH chars=0 elapsed_s=0 next=builtin-browser-vault
+# 서비스 루트(대학 LMS, 포털, 쇼핑몰 도메인 등)는 여기서 막지 않는다:
+# 프로필에 쿠키 세션이 살아 있으면 L1이 그대로 통과하고, 로그인벽이면 F-AUTH로
+# 판정해 아래 인계 규칙을 탄다. (2026-11-29: 도메인 단위 skip이 세션 생존 사이트를
+# 통째로 내장 브라우저로 넘기던 문제 수정)
 # 그 외에는 L0 → L1 순서로 시도하고, 결과는 항상 한 줄, 마지막 필드가 next= 다.
 #   next=none                   성공
 #   next=builtin-browser        차단(F-BOT/F-IP)·빈 본문 — 내장 browser_* 툴로
 #   next=builtin-browser-vault  로그인벽(F-AUTH)이고 볼트에 그 도메인 자격증명이 없음
-#   next=ultra-vault            로그인벽(F-AUTH)인데 볼트에 자격증명이 있음 — 호출한
-#                               에이전트가 이 하네스(L1)와 agent-vault로 로그인을 잇는다
+#   next=ultra-vault-login      로그인벽(F-AUTH)인데 볼트에 자격증명이 있음 — 내장
+#                               브라우저로 넘기지 않고 이 하네스에서 bin/vault-login.mjs로
+#                               로그인을 잇는다(vault=<entry> 동봉). PU_AUTO_LOGIN=1이면
+#                               인계 전에 자동으로 시도하고 L1을 다시 판정한다.
 # 자격증명 보유 판정은 bin/vault-match.py가 메타데이터(이름·용도)만 보고 한다.
 # L2는 이 빌드에 구현하지 않는다(내장 브라우저 툴은 셸에서 호출되지 않는다).
 # 종료코드: 0 ok / 3 브라우저 인계 / 4 볼트 인계 / 5 울트라+볼트 인계 / 1 그 외 실패
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$HERE/pu-config.sh"
+# Public tree and the older ub-* tree differ only in this file's name.
+if [ -f "$HERE/pu-config.sh" ]; then . "$HERE/pu-config.sh"; else . "$HERE/ub-config.sh"; fi
 
 MODE="${1:?usage: chain.sh read|open <url>}"
 URL="${2:?usage: chain.sh read|open <url>}"
@@ -27,8 +34,8 @@ esac
 START=$(date +%s.%N)
 elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}'; }
 
-T0=$(mktemp "$TMPDIR/chain-l0-XXXXXX.txt")
-T1=$(mktemp "$TMPDIR/chain-l1-XXXXXX.txt")
+T0=$(mktemp "${TMPDIR:-/tmp}/chain-l0-XXXXXX.txt")
+T1=$(mktemp "${TMPDIR:-/tmp}/chain-l1-XXXXXX.txt")
 trap 'rm -f "$T0" "$T1"' EXIT
 # Only the verdict line carries these fields. Reading every line let a page that
 # happens to contain " status=..." (or a reflected query string) supply the
@@ -38,13 +45,6 @@ body() { grep -v '^%%CHAIN%%' "$1"; }
 cache_set() { python3 "$HERE/routecache.py" set "$DOMAIN" l1 "$1" 2>/dev/null || true; }
 
 emit_ok()     { echo "%%CHAIN%% lane=$1 status=ok code=- chars=$2 elapsed_s=$(elapsed) path=$3 next=none"; exit 0; }
-emit_vault()  {
-  if [ -n "$VAULT_ENTRY" ]; then
-    echo "%%CHAIN%% lane=$1 status=skip code=F-AUTH chars=$2 elapsed_s=$(elapsed) path=$3 next=ultra-vault vault=$VAULT_ENTRY"
-    exit 5
-  fi
-  echo "%%CHAIN%% lane=$1 status=skip code=F-AUTH chars=$2 elapsed_s=$(elapsed) path=$3 next=builtin-browser-vault"; exit 4
-}
 emit_hand()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$(elapsed) path=$4 reason=$2 next=builtin-browser"; exit 3; }
 emit_hard()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$(elapsed) path=$4 reason=$2 next=none"; exit 1; }
 
@@ -52,29 +52,35 @@ emit_hard()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$
 DOMAIN=$(python3 -c 'import sys; from urllib.parse import urlparse; print((urlparse(sys.argv[1]).hostname or "").lower())' "$URL")
 PATHQ=$(python3 -c 'import sys; from urllib.parse import urlparse
 u=urlparse(sys.argv[1]); print((u.path or "/").lower() + (("?" + u.query.lower()) if u.query else ""))' "$URL")
+
 # 로그인벽 인계: 볼트에 이 도메인의 자격증명이 있으면 내장 브라우저로 넘기지 않고
-# 이 하네스에서 로그인을 잇는다(exit 5, next=ultra-vault). 없으면 기존대로 exit 4.
+# 이 하네스에서 로그인을 잇는다(exit 5, next=ultra-vault-login). 없으면 exit 4.
 VAULT_ENTRY=""
 if VAULT_MATCH=$(python3 "$HERE/vault-match.py" "$DOMAIN" 2>/dev/null) && [ -n "$VAULT_MATCH" ]; then
   VAULT_ENTRY="$VAULT_MATCH"
 fi
 
-# Skip list: entry points that always need a session (login, checkout, account
-# pages). Empty by default — the page-signal check below still catches login
-# walls. Add hosts in config.env (AUTH_SKIP_HOSTS) or per call (PU_AUTH_SKIP).
-# Format: host or host/path-prefix, comma separated, e.g. shop.example.com/login
-SKIP="${PU_AUTH_SKIP:-${AUTH_SKIP_HOSTS:-}}"
+# Skip list: only paths that exist to sign in or pay — a service root is never
+# skipped, because the profile may still hold a live cookie session and L1 is
+# the cheapest way to find out. Add host/path or */path entries in config.env
+# (AUTH_SKIP_HOSTS) or per call (PU_AUTH_SKIP / UB_AUTH_SKIP).
+# Format: host, host/path-prefix, or */path-prefix for any host; comma separated.
+SKIP="${PU_AUTH_SKIP:-${UB_AUTH_SKIP:-${AUTH_SKIP_HOSTS:-*/login,*/signin,*/sign-in,*/order,*/orderform,*/checkout,*/payment}}}"
 for e in ${SKIP//,/ }; do
   eh=${e%%/*}; ep=""
   case "$e" in */*) ep="/${e#*/}" ;; esac
-  case "$DOMAIN" in
-    "$eh"|*."$eh") ;;
-    *) continue ;;
-  esac
+  if [ "$eh" = "*" ]; then
+    :                                     # any host
+  else
+    case "$DOMAIN" in
+      "$eh"|*."$eh") ;;
+      *) continue ;;
+    esac
+  fi
   if [ -z "$ep" ] || [ "${PATHQ#"$ep"}" != "$PATHQ" ]; then
     if [ -n "$VAULT_ENTRY" ]; then
       # 볼트에 자격증명이 있다: 프로필에 살아 있는 세션이면 L1이 그냥 통과할 수
-      # 있으므로 레인을 건너뛰지 않는다. 그래도 F-AUTH면 emit_vault가 ultra-vault로 보낸다.
+      # 있으므로 레인을 건너뛰지 않는다. 그래도 F-AUTH면 emit_vault가 인계한다.
       echo "chain: 로그인·결제 흐름(${e}) — 볼트 자격증명($VAULT_ENTRY) 보유, L1 시도" >&2
     else
       echo "chain: 로그인·결제 흐름(${e}) — 레인 시도 없음, 내장 브라우저+vault로" >&2
@@ -84,12 +90,55 @@ for e in ${SKIP//,/ }; do
   fi
 done
 
-# ---------------------------------------------------------------- L1 only (open)
+# ---------------------------------------------------------------- inbox L1
 run_l1() {
   local out="$1"
   "$HERE/run.sh" "$MODE" "$URL" > "$out" 2>/dev/null
 }
-judge_l1() { # file -> emits and exits
+
+# PU_AUTO_LOGIN=1 (alias UB_AUTO_LOGIN): instead of only pointing at
+# next=ultra-vault-login, run bin/vault-login.mjs with the matching entry and
+# re-judge L1 once. The caller still gets the same verdict line, with
+# path=…>L1:vault-login when the retry happened.
+AUTO_LOGIN="${PU_AUTO_LOGIN:-${UB_AUTO_LOGIN:-0}}"
+AUTO_TRIED=0
+vault_login_node() {
+  if command -v node >/dev/null 2>&1; then command -v node; return 0; fi
+  if command -v pu_node >/dev/null 2>&1 && pu_node >/dev/null 2>&1; then pu_node; return 0; fi
+  printf '%s\n' "${PU_TOOLS:-$HERE/../.tools}/node/bin/node"
+}
+try_vault_login() { # $1 = entry -> 0 when the harness reports a session
+  local entry="$1" node out
+  node=$(vault_login_node) || return 1
+  [ -x "$node" ] || return 1
+  out=$(timeout "${PU_AUTO_LOGIN_TIMEOUT:-150}" "$node" "$HERE/vault-login.mjs" "$URL" "$entry" \
+    --shot "${TMPDIR:-/tmp}/ultra-vault-login-shot.png" 2>/dev/null) || true
+  case "$out" in
+    *'"status":"logged_in"'*|*'"status":"already_signed_in"') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+emit_vault() { # lane chars path
+  local lane="$1" chars="$2" path="$3"
+  if [ -n "$VAULT_ENTRY" ]; then
+    if [ "$AUTO_LOGIN" = "1" ] && [ "$AUTO_TRIED" = "0" ]; then
+      AUTO_TRIED=1
+      echo "chain: F-AUTH — 볼트 자격증명($VAULT_ENTRY)으로 vault-login 시도" >&2
+      if try_vault_login "$VAULT_ENTRY"; then
+        cache_set ok
+        run_l1 "$T1"
+        judge_l1 "$T1" "${path}>L1:vault-login"
+      fi
+    fi
+    echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=ultra-vault-login vault=$VAULT_ENTRY"
+    exit 5
+  fi
+  echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=builtin-browser-vault"
+  exit 4
+}
+
+judge_l1() { # file path -> emits and exits
   local f="$1" st code chars
   st=$(field "$f" status); code=$(field "$f" code); chars=$(field "$f" chars)
   [ -n "${chars:-}" ] || chars=0
@@ -103,7 +152,7 @@ judge_l1() { # file -> emits and exits
 
 if [ "$MODE" = "open" ]; then
   run_l1 "$T1"
-  judge_l1 "$T1" "L1:?" 
+  judge_l1 "$T1" "L1:?"
 fi
 
 # ---------------------------------------------------------------- read: L0 → L1

@@ -23,7 +23,7 @@ run.sh <cmd>
   keep | resume               유휴 자동 종료 끄기 / 다시 켜기 (세션·쿠키 유지)
   status | warm | stop        데몬 상태 / 미리 기동 / 종료
   doctor                      환경 점검 (Node·Chromium·공유 라이브러리·권한) — 종료코드 0이면 정상
-%%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] next=<none|builtin-browser|builtin-browser-vault>
+%%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] next=<none|builtin-browser|builtin-browser-vault|ultra-vault-login>
 프로필(쿠키·세션): <tree>/.state/profile  (PICKLE_ULTRA_PROFILE로 변경)
 USAGE
 }
@@ -91,6 +91,13 @@ except Exception:
     sys.exit(1)' "$STATE/cdp-daemon.sock" 2>/dev/null; then
       rm -f "$STATE/cdp-daemon.sock" "$STATE/cdp-daemon.pid"
     fi
+    # A daemon killed abruptly (sandbox shutdown, OOM) leaves Chromium's
+    # SingletonLock in the profile, and the next launch then aborts with
+    # "Failed to create a ProcessSingleton ... File exists" and every lane ends
+    # F-NET. `stop` means "no browser here", so clear the lock with the daemon.
+    for f in SingletonLock SingletonCookie SingletonSocket; do
+      rm -f "${PICKLE_ULTRA_PROFILE:-$STATE/profile}/$f" 2>/dev/null || true
+    done
     exit 0 ;;
   status) exec node "$HERE/cdp-client.mjs" --status ;;
   batch)  shift; exec "$HERE/batch.sh" "$@" ;;
