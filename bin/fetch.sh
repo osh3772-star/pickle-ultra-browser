@@ -18,8 +18,57 @@ MAXTIME="${L0_TIMEOUT:-20}"
 MINCHARS="${L0_MINCHARS:-100}"
 START=$(date +%s.%N)
 elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}'; }
-result() { # status code chars http next
-  echo "%%CHAIN%% lane=L0 mode=read status=$1 code=$2 elapsed_s=$(elapsed) chars=$3 http=$4 next=$5";
+result() { # status code chars http next [extra]
+  local ex="${6:-}"
+  while [ "${ex# }" != "$ex" ]; do ex="${ex# }"; done
+  echo "%%CHAIN%% lane=L0 mode=read status=$1 code=$2 elapsed_s=$(elapsed) chars=$3 http=$4 next=$5${ex:+ $ex}";
+}
+RATEWIN="$HERE/ratewin.py"
+# A window a previous throttle left behind is waited out when it is short (the
+# same site asked us to come back in a moment), and merely reported when it is
+# long — pacing, not routing: the lane still runs.
+RATE_WAIT_MAX=${PU_RATE_WINDOW_WAIT_MS:-5000}
+case "$RATE_WAIT_MAX" in ''|*[!0-9]*) RATE_WAIT_MAX=5000 ;; esac
+# The site's own Retry-After is honoured only when it is short: a longer one is
+# reported (retry_after_ms=) and left to the caller, not slept through.
+RATE_RETRY_MAX=${PU_RATE_RETRY_MAX_MS:-5000}
+case "$RATE_RETRY_MAX" in ''|*[!0-9]*) RATE_RETRY_MAX=5000 ;; esac
+WIN_FIELD=$(python3 "$RATEWIN" check "$URL" 2>/dev/null || true)
+WIN_MS=$(printf '%s\n' "$WIN_FIELD" | sed -n 's/.*wait_ms=\([0-9]*\).*/\1/p' | head -1)
+[ -n "${WIN_MS:-}" ] || WIN_MS=0
+COOLDOWN=""
+if [ "$WIN_MS" -gt 0 ]; then
+  if [ "$WIN_MS" -le "$RATE_WAIT_MAX" ]; then
+    echo "fetch.sh: 이 호스트는 ${WIN_MS}ms 전에 요청 제한을 냈다 — 그만큼 기다린 뒤 한 번만 묻는다" >&2
+    sleep "$(awk -v ms="$WIN_MS" 'BEGIN{printf "%.3f", ms/1000}')"
+    COOLDOWN="rate_cooldown=1 wait_ms=$WIN_MS"
+  else
+    COOLDOWN="rate_window_ms=$WIN_MS"
+  fi
+fi
+retry_after_ms() { python3 - "$1" <<'PYEOF'
+import email.utils, sys, time
+# The site's own "come back in N". A delta-seconds value or an HTTP date; the
+# last header wins because -L leaves one per hop and the final response is the
+# one whose body we judged.
+try:
+    raw = open(sys.argv[1], errors='replace').read()
+except Exception:
+    print(0); raise SystemExit
+val = ''
+for line in raw.splitlines():
+    if line.lower().startswith('retry-after:'):
+        val = line.split(':', 1)[1].strip()
+if not val:
+    print(0); raise SystemExit
+if val.isdigit():
+    print(int(val) * 1000); raise SystemExit
+try:
+    dt = email.utils.parsedate_to_datetime(val)
+    print(max(0, int((dt.timestamp() - time.time()) * 1000)))
+except Exception:
+    print(0)
+PYEOF
 }
 # PUB-203: engine failure is F-DETECT, never "-" (a normal page).
 ENGINE="${PU_DETECT_ENGINE:-$HERE/detect-page.py}"
@@ -40,15 +89,19 @@ print(code)'; }
 HTML=$(mktemp "$TMPDIR/l0-XXXXXX.html")
 TXT=$(mktemp "$TMPDIR/l0-XXXXXX.txt")
 ERR=$(mktemp "$TMPDIR/l0-XXXXXX.err")
-trap 'rm -f "$HTML" "$TXT" "$ERR"' EXIT
+HDR=$(mktemp "$TMPDIR/l0-XXXXXX.hdr")
+trap 'rm -f "$HTML" "$TXT" "$ERR" "$HDR"' EXIT
 
-HTTP=$(curl -sS -A "$UA" -L --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}' "$URL" 2>"$ERR")
+HTTP=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}' "$URL" 2>"$ERR")
 RC=$?
 if [ $RC -ne 0 ]; then
-  if [ $RC -eq 28 ]; then result fail F-TIMEOUT 0 000 none; else result fail F-NET 0 000 none; fi
+  if [ $RC -eq 28 ]; then result fail F-TIMEOUT 0 000 none "$COOLDOWN"; else result fail F-NET 0 000 none "$COOLDOWN"; fi
   cat "$ERR" >&2
   exit 1
 fi
+RA_MS=$(retry_after_ms "$HDR" 2>/dev/null || echo 0)
+case "${RA_MS:-0}" in ''|*[!0-9]*) RA_MS=0 ;; esac
+RA_FIELD=""; [ "$RA_MS" -gt 0 ] && RA_FIELD="retry_after_ms=$RA_MS ra_src=header"
 
 python3 "$HERE/html2text.py" < "$HTML" > "$TXT" 2>/dev/null
 CHARS=$(wc -m < "$TXT")
@@ -56,7 +109,12 @@ CHARS=$(wc -m < "$TXT")
 # One engine for status/title/markers/shape/password fields.
 # F-EMPTY from the engine means "no body text"; the MINCHARS gate below owns
 # that verdict, so an empty answer falls through to it.
-CODE=$( { python3 "$ENGINE" --mode l0 --html "$HTML" --http "${HTTP:-0}" --text-chars "$CHARS" || true; } | code_of )
+ENGINE_JSON=$( { python3 "$ENGINE" --mode l0 --html "$HTML" --http "${HTTP:-0}" --text-chars "$CHARS" || true; } )
+CODE=$(printf '%s\n' "$ENGINE_JSON" | code_of)
+REASON=$(printf '%s\n' "$ENGINE_JSON" | python3 -c 'import json,sys
+raw = sys.stdin.read().strip()
+try: print(json.loads(raw).get("reason") or "")
+except Exception: print("")')
 [ "$CODE" = "F-EMPTY" ] && CODE=-
 # A non-success status that the engine did not call a block is a transport-level
 # failure (500, 404, 0). The old script mapped this with a case statement and
@@ -69,16 +127,56 @@ if [ "$CODE" = "-" ]; then
 fi
 if [ "$CODE" != "-" ]; then
   case "$CODE" in
-    F-AUTH)                 result fail "$CODE" "$CHARS" "$HTTP" builtin-browser-vault ;;
-    F-IP|F-BOT|F-EMPTY)     result fail "$CODE" "$CHARS" "$HTTP" builtin-browser ;;
-    *)                      result fail "$CODE" "$CHARS" "$HTTP" none ;;   # F-DETECT / F-NET / F-TIMEOUT
+    F-RATE)
+      # Remember the window (diagnostics + pacing only): the next command for
+      # this host should not spend a request it knows the answer to.
+      local_ms=${RA_MS:-0}
+      [ "$local_ms" -gt 0 ] || local_ms=${PU_RATE_WINDOW_MS:-15000}
+      python3 "$RATEWIN" note "$URL" --ms "$local_ms" --why "${REASON:-status_${HTTP}}" --retry-after-ms "$RA_MS" >/dev/null 2>&1 || true
+      if [ "$RA_MS" -gt 0 ] && [ "$RA_MS" -le "$RATE_RETRY_MAX" ]; then
+        # The site named a short window: wait it out and ask once more, which is
+        # what the page itself asks for (a longer one is only reported).
+        echo "fetch.sh: 사이트가 ${RA_MS}ms 뒤 다시 오라고 했다 — 기다린 뒤 한 번 더 묻는다" >&2
+        sleep "$(awk -v ms="$RA_MS" 'BEGIN{printf "%.3f", ms/1000}')"
+        HTTP=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}' "$URL" 2>"$ERR")
+        RC=$?
+        if [ $RC -eq 0 ]; then
+          python3 "$HERE/html2text.py" < "$HTML" > "$TXT" 2>/dev/null
+          CHARS=$(wc -m < "$TXT")
+          ENGINE_JSON=$( { python3 "$ENGINE" --mode l0 --html "$HTML" --http "${HTTP:-0}" --text-chars "$CHARS" || true; } )
+          CODE=$(printf '%s\n' "$ENGINE_JSON" | code_of)
+          REASON=$(printf '%s\n' "$ENGINE_JSON" | python3 -c 'import json,sys
+raw = sys.stdin.read().strip()
+try: print(json.loads(raw).get("reason") or "")
+except Exception: print("")')
+          RA_MS=$(retry_after_ms "$HDR" 2>/dev/null || echo 0)
+          case "${RA_MS:-0}" in ''|*[!0-9]*) RA_MS=0 ;; esac
+          RA_FIELD=""; [ "$RA_MS" -gt 0 ] && RA_FIELD="retry_after_ms=$RA_MS ra_src=header"
+          if [ "$CODE" = "F-EMPTY" ] && [ "$CHARS" -ge "$MINCHARS" ]; then CODE=-; fi
+          if [ "$CODE" = "-" ] && [ "$CHARS" -ge "$MINCHARS" ]; then
+            python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
+            cat "$TXT"; printf '\n'
+            result ok - "$CHARS" "$HTTP" none "rate_retry=1 tries=2${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN}"
+            exit 0
+          fi
+        fi
+        result fail "$CODE" "$CHARS" "$HTTP" builtin-browser "rate_retry=1 tries=2 rate_window=1 window_ms=$local_ms${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN} why=\"${REASON:-status_${HTTP}}\""
+        exit 1
+      fi
+      result fail "$CODE" "$CHARS" "$HTTP" builtin-browser "rate_window=1 window_ms=$local_ms${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN} why=\"${REASON:-status_${HTTP}}\""
+      ;;
+    F-AUTH)                 result fail "$CODE" "$CHARS" "$HTTP" builtin-browser-vault "${RA_FIELD:+$RA_FIELD}${COOLDOWN:+ $COOLDOWN}" ;;
+    F-IP|F-BOT|F-EMPTY)     result fail "$CODE" "$CHARS" "$HTTP" builtin-browser "${RA_FIELD:+$RA_FIELD}${COOLDOWN:+ $COOLDOWN}" ;;
+    *)                      result fail "$CODE" "$CHARS" "$HTTP" none "${RA_FIELD:+$RA_FIELD}${COOLDOWN:+ $COOLDOWN}" ;;   # F-DETECT / F-NET / F-TIMEOUT
   esac
   exit 1
 fi
 if [ "$CHARS" -lt "$MINCHARS" ]; then
-  result fail F-EMPTY "$CHARS" "$HTTP" builtin-browser; exit 1
+  result fail F-EMPTY "$CHARS" "$HTTP" builtin-browser "${COOLDOWN:+$COOLDOWN}"; exit 1
 fi
+# The host answered: whatever window a throttle left is over.
+python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
 cat "$TXT"
 printf '\n'
-result ok - "$CHARS" "$HTTP" none
+result ok - "$CHARS" "$HTTP" none "${RA_FIELD:+$RA_FIELD}${COOLDOWN:+ $COOLDOWN}"
 exit 0

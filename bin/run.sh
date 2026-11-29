@@ -125,7 +125,7 @@ result_line() { # mode status code chars next [extra]
 next_for_code() {
   case "$1" in
     F-AUTH) echo builtin-browser-vault ;;
-    F-BOT|F-IP|F-EMPTY) echo builtin-browser ;;
+    F-BOT|F-IP|F-EMPTY|F-RATE) echo builtin-browser ;;
     *) echo none ;;
   esac
 }
@@ -346,11 +346,20 @@ EOF
   }
 
   VIA=-
+  SHORT_RATE=0
   if [ "$MODE" = "read" ]; then
     RC=0; run_attempt 'await p.snapshot({scope: "full_page"})' text || RC=$?
     VIA=full
     CHARS=0; [ $RC -eq 0 ] && CHARS=$(wc -m < "$OUT")
-    if [ $RC -ne 0 ] || [ "$CHARS" -lt 100 ]; then
+    # A throttle page ("Sorry, we're not able to serve your requests this
+    # quickly.") is short, served with 200 and has a real DOM, so it is not an
+    # empty page. Judging it here keeps the viewport retry from spending a
+    # second request on a site that just asked us to slow down (na9 A4).
+    if [ $RC -eq 0 ] && [ "$CHARS" -lt 100 ] && [ -s "$PROBE" ]; then
+      RATE_CHECK=$( { python3 "$ENGINE" --mode l1 --dom "$PROBE" || true; } | code_of )
+      [ "$RATE_CHECK" = "F-RATE" ] && SHORT_RATE=1
+    fi
+    if [ "$SHORT_RATE" = 0 ] && { [ $RC -ne 0 ] || [ "$CHARS" -lt 100 ]; }; then
       RC2=0; run_attempt 'await p.snapshot()' text || RC2=$?
       CHARS2=0; [ $RC2 -eq 0 ] && CHARS2=$(wc -m < "$OUT")
       if [ $RC2 -eq 0 ] && [ "$CHARS2" -ge "$CHARS" ]; then RC=$RC2; CHARS=$CHARS2; VIA=viewport; fi
@@ -382,13 +391,27 @@ except Exception: print("")' "$PROBE")
   # L1 판정은 DOM 사실(동적 입력란·실제 표시 여부 포함)로 한다. 사실 수집이
   # 실패했을 때만 스냅샷 텍스트 판정으로 물러난다.
   if [ -s "$PROBE" ]; then
-    CODE=$( { python3 "$ENGINE" --mode l1 --dom "$PROBE" || true; } | code_of )
+    ENGINE_JSON=$( { python3 "$ENGINE" --mode l1 --dom "$PROBE" || true; } )
   else
-    CODE=$( { python3 "$ENGINE" --mode text --text-file "$OUT" || true; } | code_of )
+    ENGINE_JSON=$( { python3 "$ENGINE" --mode text --text-file "$OUT" || true; } )
   fi
+  CODE=$(printf '%s\n' "$ENGINE_JSON" | code_of)
+  REASON=$(printf '%s\n' "$ENGINE_JSON" | python3 -c 'import json,sys
+raw = sys.stdin.read().strip()
+try: print(json.loads(raw).get("reason") or "")
+except Exception: print("")')
   [ "$CODE" = "F-EMPTY" ] && CODE=-
   if [ "$CODE" != "-" ]; then
     [ "${PU_DEBUG:-}" = "1" ] && cat "$OUT" >&2
+    if [ "$CODE" = "F-RATE" ]; then
+      # The site named a window: remember it (pacing only, never routing) and
+      # report the reason and the header instead of a bare code.
+      RA_MS=$(python3 "$HERE/ratewin.py" suggest "$URL" 2>/dev/null | sed -n 's/.*window_ms=\([0-9]*\).*/\1/p' | head -1)
+      [ -n "${RA_MS:-}" ] || RA_MS=${PU_RATE_WINDOW_MS:-15000}
+      python3 "$HERE/ratewin.py" note "$URL" --ms "$RA_MS" --why "${REASON:-unknown}" >/dev/null 2>&1 || true
+      result_line "$MODE" fail "$CODE" "$CHARS" builtin-browser "rate=1 tries=1 rate_window=1 window_ms=$RA_MS reason=\"${REASON:-unknown}\""
+      exit 1
+    fi
     result_line "$MODE" fail "$CODE" "$CHARS" "$(next_for_code "$CODE")"; exit 1
   fi
   if [ "$MODE" = "read" ] && [ "$CHARS" -lt 100 ]; then

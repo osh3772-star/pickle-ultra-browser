@@ -53,6 +53,16 @@ const ROUTES = {
   '/popup':           { status: 200, file: 'popup.html' },
   '/tall':            { status: 200, file: 'tall.html' },
   '/passwd':          { status: 200, file: 'normal.html' },
+  // A throttle is a refusal for now, not a block: 429/408/425 with a body.
+  '/ratelimit-ra':    { status: 429, file: 'block-429.html', headers: { 'retry-after': '2' } },
+  '/ratelimit-408':   { status: 408, file: 'throttle.html' },
+  '/ratelimit-425':   { status: 425, file: 'throttle.html' },
+  // A window longer than the harness will sleep for: reported, not waited out.
+  '/ratelimit-long':  { status: 429, file: 'block-429.html', headers: { 'retry-after': '30' } },
+  // The page news.ycombinator.com serves when it is asked too quickly
+  // (measured: 80-char body, real DOM, HTTP 200) — not an empty page.
+  '/throttle':        { status: 200, file: 'throttle.html' },
+  '/throttle-ko':     { status: 200, file: 'throttle-ko.html' },
 };
 
 const server = createServer((req, res) => {
@@ -66,17 +76,32 @@ const server = createServer((req, res) => {
     setTimeout(() => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end('<html><body>late</body></html>'); }, 15000);
     return;
   }
+  // /throttle-once-ra: the first request is throttled WITH Retry-After and the
+  // next one gets the real page, so a single bounded retry is observable.
+  if (path === '/throttle-once-ra') {
+    const n = (server._throttleOnce = (server._throttleOnce || 0) + 1);
+    const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+    if (n === 1) {
+      headers['retry-after'] = '1';
+      res.writeHead(429, headers);
+      res.end(page('throttle.html'));
+      return;
+    }
+    res.writeHead(200, headers);
+    res.end(page('normal.html'));
+    return;
+  }
   const r = ROUTES[path];
   if (!r) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }
   const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
   if (r.location) headers.location = r.location;
+  if (r.headers) Object.assign(headers, r.headers);
   // A block page must look like one to a client that only sees headers too:
   // these are the headers Cloudflare sends with a 403/429 interstitial.
   if (r.status === 403 || r.status === 429) {
     headers['server'] = 'cloudflare';
     headers['cf-mitigated'] = 'challenge';
-  }
-  res.writeHead(r.status, headers);
+  }  res.writeHead(r.status, headers);
   if (r.location) { res.end(); return; }
   res.end(page(r.file));
 });

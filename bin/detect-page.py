@@ -250,6 +250,33 @@ CHALLENGE_PHRASES = [
     "ロボットではないことを確認",
 ]
 
+# A throttle page is not a block and not an empty page: the site is telling us
+# to come back later, and it is usually short, served with 200, and complete
+# (real DOM, real AX tree). Measured on news.ycombinator.com (2026-11-29):
+# 80-char body "Sorry, we're not able to serve your requests this quickly.",
+# 37 DOM nodes, 39 AX nodes — the caller was told F-EMPTY, which reads as a
+# broken engine and sends them looking at the wrong thing.
+RATE_TITLE = re.compile(
+    r"^\s*(too many requests|rate limit(ed|ing)?|slow down|request limit|"
+    r"잠시 후 다시|요청이 너무 많|요청 제한|접속이 제한|"
+    r"アクセスが集中|リクエストが多すぎ|しばらくしてから)",
+    re.I)
+
+RATE_PHRASES = [
+    "not able to serve your requests this quickly",
+    "too many requests", "rate limit exceeded", "rate-limit exceeded",
+    "you are being rate limited", "you have exceeded the rate limit",
+    "exceeded the request rate", "request rate limit", "too many connections",
+    "please slow down", "slow down your requests",
+    "temporarily limiting requests", "temporarily limited your requests",
+    "요청이 너무 많", "요청이 많아 잠시", "잠시 후 다시 시도", "잠시 후 다시 접속",
+    "접속이 일시적으로 제한", "이용 요청이 많아", "잠시만 기다린 후",
+    "アクセスが集中", "リクエストが多すぎ", "しばらく時間をおいて", "しばらくしてから再度",
+]
+# A phrase this long names the situation by itself; shorter ones ("too many
+# requests") are common in documentation and need a second hit or a title.
+RATE_STRONG_MIN = 18
+
 CHALLENGE_MARKERS = [
     "challenge-platform", "cf_chl_opt", "cf-chl-", "cf-browser-verification",
     "cf-turnstile", "challenges.cloudflare.com", "_cf_chl_",
@@ -298,6 +325,18 @@ def _title_is(pattern, title):
     return bool(title) and bool(pattern.match(title))
 
 
+# Statuses that mean "this request, not this client": the same caller is
+# welcome to ask again. 429 Too Many Requests, 408 Request Timeout (the server
+# gave up waiting for *this* request) and 425 Too Early (a replay guard on a
+# request that can simply be repeated). They share the throttle verdict and the
+# one polite retry; F-IP stays for a refusal of the client itself (403, 1020).
+RATE_STATUSES = {429: "status_429", 408: "status_408", 425: "status_425"}
+
+
+def _rate_status(http):
+    return RATE_STATUSES.get(http)
+
+
 def decide(f):
     """facts -> verdict dict. Pure function: both lanes call this."""
     text = f.get("text") or ""
@@ -337,8 +376,8 @@ def decide(f):
         sig["auth_score"] = auth_score
         # A rate limit or an explicit hard block still wins over a wall: the
         # page is not asking for credentials, it is refusing service.
-        if http == 429:
-            return _verdict("F-IP", "status_429", 6, sig)
+        if _rate_status(http):
+            return _verdict("F-RATE", _rate_status(http), 6, sig)
         return _verdict("F-AUTH", auth_reason, auth_score, sig)
     sig["auth_score"] = auth_score
 
@@ -380,6 +419,50 @@ def decide(f):
         sig["challenge_why"] = ch_why
         return _verdict("F-BOT", "+".join(ch_why) or "challenge", ch_score, sig)
     sig["challenge_score"] = ch_score
+
+    # ---------------- rate limit / "come back later" -------------------------
+    # Placed before the block stage: a throttle notice is the site refusing
+    # *for now*, while a block is a refusal of this client. A long document is
+    # never throttled by its words (it may document 429s).
+    rate_score = 0
+    rate_why = []
+    # A page that also carries block evidence ("비정상적인 접근이 감지", a Cloudflare
+    # error marker) is a block, not a throttle: the words overlap in Korean
+    # ("접속이 일시적으로 제한"), and the block verdict is the more specific one.
+    # A rate-flavoured TITLE alone does not count as block evidence.
+    _title_block = _title_is(BLOCK_TITLE, title)
+    _title_rate = _title_is(RATE_TITLE, title)
+    block_signal = bool([m for m in markers if m in BLOCK_MARKERS]) or bool(_count_phrases(text_low, BLOCK_PHRASES)) \
+        or (_title_block and not _title_rate)
+    if _rate_status(http):
+        # See RATE_STATUSES: the same client may retry after a pause.
+        sig["rate_score"] = 6
+        return _verdict("F-RATE", _rate_status(http), 6, sig)
+    if not is_document and not block_signal:
+        title_rate = _title_rate
+        rate_hits = _count_phrases(text_low, RATE_PHRASES)
+        strong = [h for h in rate_hits if len(h) >= RATE_STRONG_MIN]
+        if title_rate:
+            # A documentation page may be titled "Rate limiting guide" and
+            # carry a nav; a notice page is the title plus almost nothing.
+            rate_score += 3 if (links <= 3 and forms == 0) else 1
+            rate_why.append("rate_title")
+        if strong and (short or _density(text_low, strong) >= 0.02):
+            rate_score += 3
+            rate_why.append("rate_phrase:" + strong[0][:40])
+        elif len(rate_hits) >= 2 and short:
+            rate_score += 2
+            rate_why.append("rate_phrases_x%d" % len(rate_hits))
+        # "…quickly · reload" and nothing else: a page whose only affordance is
+        # to be reloaded. It counts only next to another rate signal.
+        if rate_score and short and links <= 3 and forms == 0 and chars < 600:
+            rate_score += 1
+            rate_why.append("retry_only_page")
+    if rate_score >= 3:
+        sig["rate_score"] = rate_score
+        sig["rate_why"] = rate_why
+        return _verdict("F-RATE", "+".join(rate_why), rate_score, sig)
+    sig["rate_score"] = rate_score
 
     # ---------------- blocks -------------------------------------------------
     # A long document is never condemned by words inside it. Only a status

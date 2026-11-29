@@ -20,6 +20,10 @@
 # 자격증명 보유 판정은 bin/vault-match.py가 메타데이터(이름·용도)만 보고 한다.
 # L2는 이 빌드에 구현하지 않는다(내장 브라우저 툴은 셸에서 호출되지 않는다).
 # 종료코드: 0 ok / 3 브라우저 인계 / 4 볼트 인계 / 5 울트라+볼트 인계 / 1 그 외 실패
+# handoff_completed=false: next= 는 "인계가 필요하다"이지 "인계가 이미 끝났다"가
+# 아니다. 인계를 지시하는 모든 줄(exit 3/4/5) 끝에 이 필드를 붙여, next=만 읽는
+# 소비자도 두 뜻을 구분하게 한다. 필드는 항상 줄 끝에 붙는다(기존 파서는 앞
+# 필드만 읽으므로 깨지지 않는다).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Public tree and the older ub-* tree differ only in this file's name.
@@ -45,7 +49,7 @@ body() { grep -v '^%%CHAIN%%' "$1"; }
 cache_set() { python3 "$HERE/routecache.py" set "$DOMAIN" l1 "$1" 2>/dev/null || true; }
 
 emit_ok()     { echo "%%CHAIN%% lane=$1 status=ok code=- chars=$2 elapsed_s=$(elapsed) path=$3 next=none"; exit 0; }
-emit_hand()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$(elapsed) path=$4 reason=$2 next=builtin-browser"; exit 3; }
+emit_hand()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$(elapsed) path=$4 reason=$2 next=builtin-browser handoff_completed=false"; exit 3; }
 emit_hard()   { echo "%%CHAIN%% lane=$1 status=fail code=$2 chars=$3 elapsed_s=$(elapsed) path=$4 reason=$2 next=none"; exit 1; }
 
 # ---------------------------------------------------------------- 진입 분류
@@ -84,7 +88,7 @@ for e in ${SKIP//,/ }; do
       echo "chain: 로그인·결제 흐름(${e}) — 볼트 자격증명($VAULT_ENTRY) 보유, L1 시도" >&2
     else
       echo "chain: 로그인·결제 흐름(${e}) — 레인 시도 없음, 내장 브라우저+vault로" >&2
-      echo "%%CHAIN%% lane=none status=skip code=F-AUTH chars=0 elapsed_s=0 next=builtin-browser-vault"
+      echo "%%CHAIN%% lane=none status=skip code=F-AUTH chars=0 elapsed_s=0 next=builtin-browser-vault handoff_completed=false"
       exit 4
     fi
   fi
@@ -131,10 +135,10 @@ emit_vault() { # lane chars path
         judge_l1 "$T1" "${path}>L1:vault-login"
       fi
     fi
-    echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=ultra-vault-login vault=$VAULT_ENTRY"
+    echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=ultra-vault-login vault=$VAULT_ENTRY handoff_completed=false"
     exit 5
   fi
-  echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=builtin-browser-vault"
+  echo "%%CHAIN%% lane=$lane status=skip code=F-AUTH chars=$chars elapsed_s=$(elapsed) path=$path next=builtin-browser-vault handoff_completed=false"
   exit 4
 }
 
@@ -145,7 +149,7 @@ judge_l1() { # file path -> emits and exits
   if [ "$st" = "ok" ]; then cache_set ok; body "$f"; emit_ok L1 "$chars" "$2"; fi
   case "$code" in
     F-AUTH) cache_set F-AUTH; emit_vault L1 "$chars" "$2" ;;
-    F-BOT|F-IP|F-EMPTY) cache_set "$code"; emit_hand L1 "${code}" "$chars" "$2" ;;
+    F-BOT|F-IP|F-EMPTY|F-RATE) cache_set "$code"; emit_hand L1 "${code}" "$chars" "$2" ;;
     *) cache_set "${code:-F-NET}"; emit_hard L1 "${code:-F-NET}" "$chars" "$2" ;;
   esac
 }
@@ -177,6 +181,6 @@ if [ "$ST" = "ok" ]; then
 fi
 case "$CODE1" in
   F-AUTH) cache_set F-AUTH; emit_vault L1 "$CH1" "${PATHREC}>L1:F-AUTH" ;;
-  F-BOT|F-IP|F-EMPTY) cache_set "$CODE1"; emit_hand L1 "$CODE1" "$CH1" "${PATHREC}>L1:${CODE1}" ;;
+  F-BOT|F-IP|F-EMPTY|F-RATE) cache_set "$CODE1"; emit_hand L1 "$CODE1" "$CH1" "${PATHREC}>L1:${CODE1}" ;;
   *) cache_set "${CODE1:-F-NET}"; emit_hard L1 "${CODE1:-F-NET}" "$CH1" "${PATHREC}>L1:${CODE1:-F-NET}" ;;
 esac
