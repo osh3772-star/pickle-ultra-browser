@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TREE="$(dirname "$HERE")"
 . "$TREE/bin/pu-config.sh"
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake detectfail vaultlogin planguard startup snapfold resend axhash pdf"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -45,10 +45,26 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     resend)    out=$(bash "$HERE/test-resend.sh" 2>&1); rc=$? ;;
     axhash)    out=$("$(pu_node)" "$HERE/ax-hash-cases.mjs" 2>&1); rc=$? ;;
     pdf)       out=$(bash "$HERE/test-pdf.sh" 2>&1); rc=$? ;;
+    sheetdrop) out=$(bash "$HERE/test-sheet-drop.sh" 2>&1); rc=$? ;;
+    doctorprobe) out=$(bash "$HERE/test-doctor-probe.sh" 2>&1); rc=$? ;;
     *) echo "unknown suite: $name" >&2; return 2 ;;
   esac
-  # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]"
-  pf=$(printf '%s\n' "$out" | grep -oE 'PASS=[0-9]+ FAIL=[0-9]+( SKIP=[0-9]+)?' | tail -1)
+  # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]".
+  # Take only a LINE that ENDS in the count, and demand the suite name: a suite that
+  # prints other tools' summaries (test-doctor-probe drives a fake doctor) used to
+  # hand back one of those inner counts, so its own total was never reported.
+  pf=$(printf '%s\n' "$out" | grep -oE '[A-Za-z0-9_.-]+: PASS=[0-9]+ FAIL=[0-9]+( SKIP=[0-9]+)?$' | tail -1 | sed 's/^[^:]*: //')
+  if [ -z "$pf" ]; then
+    # "<n> PASS / <m> FAIL" is the same statement in the other order.
+    pf=$(printf '%s\n' "$out" | grep -oE '^[0-9]+ PASS / [0-9]+ FAIL' | tail -1 | sed 's/^\([0-9]*\) PASS \/ \([0-9]*\) FAIL/PASS=\1 FAIL=\2/')
+  fi
+  if [ -z "$pf" ]; then
+    # A summary that keeps talking after the counts — `doctor: PASS=15 FAIL=0
+    # WARN=0 SKIP=3 critical-failures=0`. The name must start the LINE, so a
+    # message that merely quotes such a line (test-doctor-probe reports the
+    # doctor's summary inside its own PASS text) is not mistaken for it.
+    pf=$(printf '%s\n' "$out" | grep -oE '^[A-Za-z0-9_.-]+: PASS=[0-9]+ FAIL=[0-9]+( [A-Za-z_.-]+=[0-9]+)*$' | tail -1 | sed 's/^[^:]*: //')
+  fi
   if [ -z "$pf" ]; then
     if printf '%s\n' "$out" | grep -qE '^OK$'; then
       n=$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' | tail -1)

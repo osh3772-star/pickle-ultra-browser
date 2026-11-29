@@ -27,6 +27,11 @@ fi
 T="$(mktemp -d "$TMPDIR/leak-XXXXXX")" || exit 1
 SRV_PID=""
 cleanup() {
+  # Stop the browser this suite started: it kept its daemon alive after the last
+  # measurement (125 threads, 11 Chrome processes upstream) — a leftover that
+  # size is what starves the next suite.
+  PICKLE_ULTRA_STATE_DIR="${PICKLE_ULTRA_STATE_DIR:-$T/state}" PICKLE_ULTRA_PROFILE="${PICKLE_ULTRA_PROFILE:-$T/profile}" \
+    bash "$TREE/bin/run.sh" stop >/dev/null 2>&1 || true
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
   [ -n "$SRV_PID" ] && wait "$SRV_PID" 2>/dev/null || true
   rm -rf "$T"

@@ -28,6 +28,10 @@ T="$(mktemp -d "$TMPDIR/cv-XXXXXX")" || exit 1
 SRV_PID=""
 LOGIN_PID=""
 cleanup() {
+  # chain.sh starts a real daemon for its lane; without this the suite left the
+  # browser running (137 threads, 12 Chrome processes measured upstream) and the
+  # next suite started starved.
+  PICKLE_ULTRA_STATE_DIR="${PICKLE_ULTRA_STATE_DIR:-$T/state}" bash "$TREE/bin/run.sh" stop >/dev/null 2>&1 || true
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
   [ -n "$SRV_PID" ] && wait "$SRV_PID" 2>/dev/null || true
   [ -n "$LOGIN_PID" ] && kill "$LOGIN_PID" 2>/dev/null || true
