@@ -45,7 +45,10 @@ class BlockDetection(unittest.TestCase):
         self.assertEqual(verdict(page("Forbidden", "<p>no</p>"), 403)["code"], "F-IP")
 
     def test_status_429(self):
-        self.assertEqual(verdict(page("Slow down", "<p>no</p>"), 429)["code"], "F-IP")
+        # 429 is a rate limit, not an IP block: F-RATE carries the pacing window
+        # (detect-page.py line 28, "block/limit"; 3052098). The old expectation
+        # of F-IP here had been stale since that change.
+        self.assertEqual(verdict(page("Slow down", "<p>no</p>"), 429)["code"], "F-RATE")
 
     def test_status_451(self):
         self.assertEqual(verdict(page("Unavailable", "<p>no</p>"), 451)["code"], "F-IP")

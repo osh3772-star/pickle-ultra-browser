@@ -48,9 +48,9 @@
 //   -> {type:"stop"}               <- {type:"done", code:0} then daemon exits
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync, appendFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync, appendFileSync, writeSync, mkdtempSync, statfsSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import util from 'node:util';
 
 const STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), '.local', 'share', 'pickle-ultra-browser');
@@ -60,15 +60,96 @@ const HERE = new URL('.', import.meta.url).pathname;
 // What to spawn as "Chrome": CHROME_PATH from the environment (config.env
 // via run.sh/pu-config.sh) wins; default is this tree's chrome-wrapper.sh.
 const WRAPPER = process.env.CHROME_PATH || join(HERE, 'chrome-wrapper.sh');
-const PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(HERE, 'profile');
+let PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(HERE, 'profile');
 const HEADLESS = process.env.PICKLE_ULTRA_HEADLESS !== '0';
 const EPHEMERAL = process.env.PICKLE_ULTRA_EPHEMERAL === '1';
+const PINNED_PROFILE = process.env.PICKLE_ULTRA_PROFILE || '';
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 try { chmodSync(STATE_DIR, 0o700); } catch {}
 writeFileSync(PIDFILE, String(process.pid), { mode: 0o600 });
 try { chmodSync(PIDFILE, 0o600); } catch {}
+
+// ---------------------------------------------------------------- ephemeral profile
+// PICKLE_ULTRA_EPHEMERAL=1: run out of a throwaway profile on a tmpfs and delete
+// it when this daemon exits. Why: a profile on a shared or network filesystem
+// costs a large part of Chrome's start-up (measured 2026-11-29 on this tree's
+// virtiofs: 2.1s from launch to a live DevTools endpoint from a fresh profile,
+// 0.85s from one on /tmp), and a one-off lookup has nothing worth keeping.
+//
+// What is NOT changed: cookies and the logged-in session still live in the
+// persistent profile, which is untouched — so a run with this flag starts
+// signed out, by design. A caller that pins PICKLE_ULTRA_PROFILE explicitly
+// keeps that directory; only a directory this daemon created is ever removed.
+// The path is recorded in $STATE_DIR/ephemeral-profile (0600) so `run.sh status`
+// and an operator can see what is in use, and so a daemon killed without
+// cleaning up leaves a trail the next ephemeral start sweeps.
+let ephemeralProfile = null;   // directory owned by this daemon
+function ephemeralBase() {
+  const minMB = Number(process.env.PU_EPHEMERAL_MIN_MB || 96);
+  const cands = [process.env.PICKLE_ULTRA_EPHEMERAL_ROOT, '/dev/shm', '/tmp'].filter(Boolean);
+  let best = null, bestMB = 0;
+  for (const base of cands) {
+    try {
+      const st = statfsSync(base);
+      const mb = (st.bavail * st.bsize) / (1024 * 1024);
+      if (mb >= minMB && mb > bestMB) { best = base; bestMB = mb; }
+    } catch {}
+  }
+  return best ? { base: best, freeMB: Math.round(bestMB) } : null;
+}
+// A daemon that was SIGKILLed could not remove its directory; the pid in the
+// name says whether its owner is still running.
+function sweepEphemeral(base) {
+  try {
+    for (const d of readdirSync(base)) {
+      const m = /^pu-ephemeral-(\d+)-/.exec(d);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+      if (!alive) { try { rmSync(join(base, d), { recursive: true, force: true }); } catch {} }
+    }
+  } catch {}
+}
+function prepareEphemeralProfile() {
+  if (!EPHEMERAL) return null;
+  if (PINNED_PROFILE) {
+    console.error('cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 with PICKLE_ULTRA_PROFILE pinned — using that profile as given and leaving it in place');
+    return null;
+  }
+  const pick = ephemeralBase();
+  if (!pick) {
+    console.error('cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 but no tmpfs has ' +
+      Number(process.env.PU_EPHEMERAL_MIN_MB || 96) + 'MB free — keeping the persistent profile');
+    return null;
+  }
+  sweepEphemeral(pick.base);
+  try {
+    const dir = mkdtempSync(join(pick.base, `pu-ephemeral-${process.pid}-`));
+    chmodSync(dir, 0o700);
+    try { writeFileSync(join(STATE_DIR, 'ephemeral-profile'), dir + '\n', { mode: 0o600 }); } catch {}
+    console.error(`cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 — throwaway profile ${dir} on ${pick.base} ` +
+      `(${pick.freeMB}MB free); removed when this daemon exits`);
+    return dir;
+  } catch (e) {
+    console.error('cdp-daemon: could not create an ephemeral profile (' + e.message + ') — keeping the persistent profile');
+    return null;
+  }
+}
+function cleanupEphemeralProfile() {
+  if (!ephemeralProfile) return;
+  const dir = ephemeralProfile;
+  ephemeralProfile = null;
+  try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  try { rmSync(join(STATE_DIR, 'ephemeral-profile'), { force: true }); } catch {}
+}
+process.on('exit', cleanupEphemeralProfile);
+{
+  const dir = prepareEphemeralProfile();
+  if (dir) { ephemeralProfile = dir; PROFILE = join(dir, 'profile'); }
+}
 
 // ---------------------------------------------------------------- sandbox
 // Chromium's sandbox needs either user namespaces (Linux), a setuid
@@ -281,6 +362,43 @@ function onWsMessage(ev) {
   }
 }
 
+// Chromium keeps a "one browser per profile" guard as a symlink whose target is
+// "<hostname>-<pid>". A browser that dies without removing it (OOM, a crashed
+// renderer tree, SIGKILL) leaves the link behind, and the next launch aborts
+// with "Failed to create a ProcessSingleton … File exists" — the DevTools
+// endpoint then never appears and every call ends F-NET. `run.sh stop` clears
+// the lock, but a daemon relaunching after a crash did not (measured
+// 2026-11-29: the leftover pointed at hostname "workspace" and a recycled pid,
+// so Chromium believed the owner was alive and the whole suite hung).
+// Only a lock whose owner is definitely not running is removed here; a live
+// browser's lock is left alone, which is what keeps two Chromes off one profile.
+function clearStaleSingletonLock(profileDir) {
+  try {
+    const target = readlinkSync(join(profileDir, 'SingletonLock'));
+    const m = /^(.*)-(\d+)$/.exec(target);
+    if (!m) return;
+    const [, host, pidStr] = m;
+    const pid = Number(pidStr);
+    if (!pid) return;
+    if (host !== hostname()) {
+      // The lock names another host. The profile directory is local, so that
+      // owner cannot possibly still hold this file.
+      for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+        try { rmSync(join(profileDir, f), { force: true }); } catch {}
+      }
+      return;
+    }
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    if (alive) return;
+    for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      try { rmSync(join(profileDir, f), { force: true }); } catch {}
+    }
+    try { appendFileSync(join(STATE_DIR, 'cdp-daemon.log'),
+      new Date().toISOString() + ' cleared stale SingletonLock owner=' + target + '\n'); } catch {}
+  } catch {}
+}
+
 async function launchChrome() {
   // Fixed-ish port (never 0: Chrome reports navigator.webdriver=true on an
   // OS-assigned debugging port — same reasoning as the earlier launcher).
@@ -302,9 +420,24 @@ async function launchChrome() {
     ...(sb.usable ? [] : ['--no-sandbox', '--disable-setuid-sandbox']),
     '--mute-audio',
     '--disable-blink-features=AutomationControlled',
+    // Start-up work that is not a page: component/variations downloads, a sync
+    // connection, ping and domain-reliability POSTs, the crash reporter, the
+    // default-apps unpack and background-page extensions. Each one is a network
+    // round trip or a disk unpack before the first page; none changes what a
+    // page sees, and they are the same flags stock launchers (Playwright,
+    // Puppeteer) send. Measured 2026-11-29: 2.10s -> 1.82s from launch to a live
+    // DevTools endpoint on a fresh profile over this tree's filesystem, no
+    // measurable change on a warm profile, and no suite regression.
+    '--disable-background-networking', '--disable-component-update',
+    '--disable-sync', '--no-pings', '--disable-domain-reliability',
+    '--disable-breakpad', '--disable-default-apps',
+    '--disable-component-extensions-with-background-pages',
     `--lang=${process.env.PICKLE_ULTRA_LANG || 'ko-KR'}`,
     '--accept-lang=ko-KR,ko;q=0.9,en;q=0.5',
     ...(HEADLESS ? ['--headless=new', '--hide-scrollbars', '--window-size=1280,800'] : []),
+    // Extra flags from the caller (config.env PU_CHROME_ARGS="--foo --bar"),
+    // appended after ours so they can override a default that follows.
+    ...String(process.env.PU_CHROME_ARGS || '').trim().split(/\s+/).filter(Boolean),
     'about:blank',
   ];
   if (!sb.usable) {
@@ -324,20 +457,48 @@ async function launchChrome() {
   // The profile holds cookies and sessions: create it 0700 before Chrome does,
   // and keep it 0700 in case an earlier run left it wider.
   try { mkdirSync(PROFILE, { recursive: true, mode: 0o700 }); chmodSync(PROFILE, 0o700); } catch {}
-  chromeProc = spawn(WRAPPER, args, { stdio: ['ignore', logFd, logFd], env: process.env });
+  clearStaleSingletonLock(PROFILE);
+  // Chrome announces its endpoint on stderr ("DevTools listening on ws://…")
+  // before /json/version starts answering — measured 2026-11-29: 940ms vs
+  // 1270ms on this tree's filesystem, 659ms vs 791ms on tmpfs. Watch that line
+  // and keep a short poll as the fallback for builds that do not print it,
+  // instead of sleeping a flat 250ms after every miss. stderr still lands in
+  // cdp-chrome.log, where the sandbox and crash messages are read from.
+  let devtoolsUrl = null;
+  let errTail = '';
+  const onChromeStderr = (chunk) => {
+    const s = chunk.toString();
+    try { writeSync(logFd, s); } catch {}
+    if (devtoolsUrl) return;
+    errTail = (errTail + s).slice(-8192);   // the line can straddle two reads
+    const m = /DevTools listening on (ws:\/\/\S+)/.exec(errTail);
+    if (m) devtoolsUrl = m[1];
+  };
+  chromeProc = spawn(WRAPPER, args, { stdio: ['ignore', logFd, 'pipe'], env: process.env });
+  chromeProc.stderr.on('data', onChromeStderr);
+  chromeProc.stderr.on('error', () => {});
   chromeProc.on('exit', () => {
     chromeProc = null; ws = null; readyPromise = null; sessions.clear(); spaces.clear();
     dlBehaviorSet = false; downloads.clear(); downloadLog.length = 0;
     browserSignals.length = 0; popupTargets.clear();
   });
   // Wait for the DevTools endpoint, then connect the browser-level socket.
-  let ver = null;
-  for (let i = 0; i < 80 && !ver; i++) {
-    try { const r = await fetch(`http://127.0.0.1:${chromePort}/json/version`); if (r.ok) ver = await r.json(); } catch {}
-    if (!ver) await new Promise(r => setTimeout(r, 250));
+  const waitStart = Date.now();
+  let delay = 30;
+  while (!devtoolsUrl && Date.now() - waitStart < 20000) {
+    if (!chromeProc) throw new Error('chrome exited before the devtools endpoint came up (see cdp-chrome.log)');
+    try {
+      const r = await fetch(`http://127.0.0.1:${chromePort}/json/version`);
+      if (r.ok) { const j = await r.json(); if (j.webSocketDebuggerUrl) devtoolsUrl = j.webSocketDebuggerUrl; }
+    } catch {}
+    if (devtoolsUrl) break;
+    await new Promise(r => setTimeout(r, delay));
+    // 30ms while the normal start-up window is open; 100ms once we are past it,
+    // so a stuck launch does not spin 600 requests.
+    if (Date.now() - waitStart > 3000) delay = 100;
   }
-  if (!ver) throw new Error('chrome devtools endpoint never came up (see cdp-chrome.log)');
-  ws = new WebSocket(ver.webSocketDebuggerUrl);
+  if (!devtoolsUrl) throw new Error('chrome devtools endpoint never came up (see cdp-chrome.log)');
+  ws = new WebSocket(devtoolsUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   ws.onmessage = onWsMessage;
   // Discover targets so popup tabs (window.open / target=_blank) surface
@@ -1359,7 +1520,7 @@ const server = createServer(sock => {
       } else if (msg.type === 'status') {
         emit('out', JSON.stringify({
           daemon: 'up', pid: process.pid, chrome: chromeProc ? 'up' : 'down',
-          port: chromePort, profile: PROFILE,
+          port: chromePort, profile: PROFILE, ephemeral: Boolean(ephemeralProfile),
           spaces: [...spaces.values()].map(s => ({ id: s.id, name: s.name, pages: s.pages.size })),
         }) + '\n');
         done(0);

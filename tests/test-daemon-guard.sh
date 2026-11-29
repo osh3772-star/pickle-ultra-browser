@@ -135,7 +135,13 @@ for attempt in 1 2 3; do
   sleep 2
 done
 if [ $arc -ne 0 ]; then
-  if printf '%s' "$aout" | grep -qiE 'pthread|Resource temporarily|EAGAIN|ENOMEM|unsettled'; then
+  # Chromium's "pthread_create: Resource temporarily unavailable" goes to its
+  # own stderr, which lands in $AUTO/state/cdp-chrome.log — the client only
+  # reports "devtools endpoint never came up". Look in both places, otherwise a
+  # starved host reads as a product failure (measured 2026-11-29: 3/3 attempts
+  # failed this way on a 2-CPU container while a lone daemon launched fine).
+  if printf '%s' "$aout" | grep -qiE 'pthread|Resource temporarily|EAGAIN|ENOMEM|unsettled' ||
+     grep -qiE 'pthread_create|Resource temporarily' "$AUTO/state/cdp-chrome.log" 2>/dev/null; then
     sk sandbox-auto "host starved chromium (EAGAIN) — not a product failure: $(printf '%s' "$aout" | tail -1 | cut -c1-90)"
   else
     no sandbox-auto "auto mode failed to launch (rc=$arc): $(printf '%s' "$aout" | tail -2 | tr '\n' ' ' | cut -c1-140)"

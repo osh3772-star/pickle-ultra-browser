@@ -113,11 +113,16 @@ in wall-clock time. This harness is built the other way round.
   kilobytes instead of a fresh snapshot per URL.
 - **No browser at all when none is needed (`L0`).** A plain page is read with curl and
   stdlib HTML→text: no Chromium launch, `elapsed_s=0.6–0.7` on a static page against
-  ~3.5 s for a cold browser read. Only pages that need a DOM reach L1.
+  ~3.2 s for a cold browser read. Only pages that need a DOM reach L1.
 - **The second read is cheap (warm tabs).** One tab per purpose is reused instead of a
-  launch per call — median 1.27 s warm vs 3.51 s cold on loopback fixtures
-  (`bash tests/bench.sh`). A long-running watch stays flat instead of paying the launch
-  every time.
+  launch per call — median 1.10 s warm vs 3.18 s cold on loopback fixtures
+  (`bash tests/bench.sh 20`, 2026-11-29). A long-running watch stays flat instead of
+  paying the launch every time.
+- **A one-off lookup starts cheaper still.** `PICKLE_ULTRA_EPHEMERAL=1` runs the browser
+  out of a throwaway profile on a tmpfs instead of the persistent one: median 2.97 s cold
+  on the same fixtures, because a profile outside the tree does not pay its filesystem on
+  every open. Cookies and the signed-in session are not lost — they stay in the persistent
+  profile, which that run does not touch and therefore starts signed out, by design.
 - **A verdict instead of a guess.** One `%%CHAIN%%` line per page says usable, blocked or
   login wall, so the agent does not spend a round of tokens working out what it got.
 
@@ -147,7 +152,9 @@ in wall-clock time. This harness is built the other way round.
 - **Not a downloader / PDF printer / element-screenshot tool.** The daemon sees download
   and popup events, but delivering files and printing are the host agent's job.
 - **Not a replacement for a headful user browser.** It never touches the user's own Chrome
-  profile; its profile lives in `<tree>/.state/profile`.
+  profile; its profile lives in `<tree>/.state/profile` (or, with
+  `PICKLE_ULTRA_EPHEMERAL=1`, in a throwaway directory on `/dev/shm` or `/tmp` that is
+  removed when the daemon exits).
 
 ## Quick start
 
@@ -180,13 +187,33 @@ per-tool bundles (`vault-sheet`, `vault-form`, `intake-all`) and the `cdp-daemon
 The intake bundles still use this tree's `agent-vault/vault.py`, `gog` and `.sh` wrappers; the daemon finds
 `bin/chrome-wrapper.sh` one level up (or `$CHROME_PATH`) and keeps its profile under the state dir.
 
+### Start-up: what a cold read costs and why (2026-11-29)
+
+Cold read = daemon spawn + Chromium launch + navigation, measured on loopback fixtures
+(`bash tests/bench.sh 20`): **3.18 s median** (`3.72 s` before the four changes below),
+**2.97 s** with `PICKLE_ULTRA_EPHEMERAL=1` (same fixtures, flag set — `bench.sh` itself
+always runs the persistent profile). A warm read is `1.10 s` (`1.26 s` before).
+
+| change | what it removes |
+|---|---|
+| Chromium version cached in the state dir, keyed by binary path + mtime + size | a `chrome --version` process start (~140 ms) on every call, and again in the wrapper at launch; a rebuilt binary misses the cache and is asked again |
+| DevTools endpoint taken from Chromium's own `DevTools listening on ws://…` stderr line, with a 30 ms poll as fallback | a flat 250 ms poll step after the first miss (measured 940 ms vs 1270 ms to the endpoint on this filesystem) |
+| `PICKLE_ULTRA_EPHEMERAL=1`: throwaway profile on `/dev/shm` or `/tmp`, removed when the daemon exits | the tree filesystem in Chrome's start-up path (2.1 s vs 0.85 s to the endpoint from a fresh profile); persistent profile only when you pin `PICKLE_ULTRA_PROFILE` |
+| `--disable-background-networking`, `--disable-component-update`, `--disable-sync`, `--no-pings`, `--disable-domain-reliability`, `--disable-breakpad`, `--disable-default-apps`, `--disable-component-extensions-with-background-pages` | component/variation downloads, pings and default-app unpacks before the first page (fresh profile: 2.10 s vs 1.82 s to the endpoint; no measurable change on a warm profile) |
+
+`PU_CHROME_ARGS="--flag1 --flag2"` (config.env) adds flags of your own; they are appended
+last, so they win over a default that follows. A stale `SingletonLock` left by a Chromium
+that died is cleared before launch when its owner is gone — else every launch aborts with
+`Failed to create a ProcessSingleton` and the endpoint never appears.
+
 ### Verdict codes
 
 | code | meaning | `next=` |
 |---|---|---|
 | `-` | success | `none` |
 | `F-BOT` | human-check page (Managed Challenge, Turnstile, "Just a moment") | `builtin-browser` |
-| `F-IP` | IP/region block (403, 429, "Access denied", error 1020) | `builtin-browser` |
+| `F-IP` | IP/region block (403, 451, "Access denied", error 1020) | `builtin-browser` |
+| `F-RATE` | rate limit (429/408/425, or "slow down" text): `window_ms=` carries the window the site named | `builtin-browser` |
 | `F-EMPTY` | body under 100 characters | `builtin-browser` |
 | `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault-login` (exit 5) when the vault holds a credential for the host |
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
@@ -306,8 +333,9 @@ pickle-bootstrap.sh   node + chromium + libs + awk, then a smoke test
 ```
 
 Every environment variable uses the `PICKLE_ULTRA_*` prefix (`PICKLE_ULTRA_CHROME`,
-`PICKLE_ULTRA_STATE_DIR`, `PICKLE_ULTRA_PROFILE`, …); the shorter runtime knobs (`PU_*`,
-`PU_SETTLE_MS`, `PU_TOOLS`) are documented in the scripts' headers.
+`PICKLE_ULTRA_STATE_DIR`, `PICKLE_ULTRA_PROFILE`, `PICKLE_ULTRA_EPHEMERAL`, …); the shorter
+runtime knobs (`PU_*`, `PU_SETTLE_MS`, `PU_CHROME_ARGS`, `PU_EPHEMERAL_MIN_MB`, `PU_TOOLS`)
+are documented in the scripts' headers and in `config.env.example`.
 Install configuration (sheet id, agent name) lives in
 `~/.config/pickle-ultra/config.json`, mode 0600. The local intake file lives at
 `$PICKLE_ULTRA_HOME/inbox.tsv` (mode 0600, git-ignored).

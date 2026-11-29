@@ -64,7 +64,12 @@ bin/vault-login.mjs; they never reach this process.`;
 
 // ---- env for a daemon we may have to start (same semantics as run.sh/pu-config.sh)
 process.env.PICKLE_ULTRA_STATE_DIR = STATE;
-process.env.PICKLE_ULTRA_PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(STATE, 'profile');
+// A pinned profile wins; with PICKLE_ULTRA_EPHEMERAL=1 the daemon creates and
+// removes its own throwaway profile, so leave the variable unset then (same
+// rule as pu-config.sh).
+if (!process.env.PICKLE_ULTRA_PROFILE && process.env.PICKLE_ULTRA_EPHEMERAL !== '1') {
+  process.env.PICKLE_ULTRA_PROFILE = join(STATE, 'profile');
+}
 process.env.CHROME_PATH = process.env.CHROME_PATH || join(HERE, 'chrome-wrapper.sh');
 process.env.PICKLE_ULTRA_HEADLESS = process.env.PICKLE_ULTRA_HEADLESS || '1';
 process.env.TMPDIR = process.env.TMPDIR || join(ROOT, '.tmp');

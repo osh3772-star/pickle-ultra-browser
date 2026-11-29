@@ -45,11 +45,41 @@ if ! command -v awk >/dev/null 2>&1; then
   fi
 fi
 
+# --- ephemeral profile base ------------------------------------------------
+# A one-off lookup has nothing worth keeping, and a profile outside a tmpfs
+# starts Chromium much slower (measured 2026-11-29 on a virtiofs tree: 2.1s from
+# launch to a live DevTools endpoint from a fresh profile, 0.85s on /tmp). Pick
+# the candidate with the most free space that still clears the floor, because
+# /dev/shm is usually the small one (64MB here). The daemon removes the
+# directory it creates; nothing here is persistent. Defined before the
+# directory block below because that block calls it while sourcing.
+pu_ephemeral_root() {
+  local min="${PU_EPHEMERAL_MIN_MB:-96}" best="" best_mb=0 base avail
+  for base in "${PICKLE_ULTRA_EPHEMERAL_ROOT:-}" /dev/shm /tmp; do
+    [ -n "$base" ] && [ -d "$base" ] && [ -w "$base" ] || continue
+    avail=$(df -Pk "$base" 2>/dev/null | awk 'NR==2{print int($4/1024)}')
+    [ -n "${avail:-}" ] || avail=0
+    if [ "$avail" -ge "$min" ] && [ "$avail" -gt "$best_mb" ]; then best="$base"; best_mb="$avail"; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+}
+
 # --- directories -----------------------------------------------------------
 # State (socket, pid, logs, profile) lives in <tree>/.state/. Nothing secret
 # is stored here — it is runtime output only.
 PICKLE_ULTRA_STATE_DIR="${PICKLE_ULTRA_STATE_DIR:-$PU_HOME/.state}"
-PICKLE_ULTRA_PROFILE="${PICKLE_ULTRA_PROFILE:-$PICKLE_ULTRA_STATE_DIR/profile}"
+# Profile: the persistent one (cookies, sessions) unless the caller asks for a
+# throwaway. PICKLE_ULTRA_EPHEMERAL=1 leaves PICKLE_ULTRA_PROFILE unset on
+# purpose: the abstract directory is created and removed by the daemon itself
+# (one per daemon, not one per shell call), so pu_ephemeral_root() only picks
+# the base here. See cdp-daemon.mjs (ephemeral profile).
+if [ "${PICKLE_ULTRA_EPHEMERAL:-}" = "1" ] && [ -z "${PICKLE_ULTRA_PROFILE:-}" ]; then
+  PICKLE_ULTRA_EPHEMERAL_ROOT="$(pu_ephemeral_root 2>/dev/null || true)"
+  [ -n "$PICKLE_ULTRA_EPHEMERAL_ROOT" ] && export PICKLE_ULTRA_EPHEMERAL_ROOT
+else
+  PICKLE_ULTRA_PROFILE="${PICKLE_ULTRA_PROFILE:-$PICKLE_ULTRA_STATE_DIR/profile}"
+fi
 PU_TMP="${PU_TMP:-$PU_HOME/.tmp}"
 mkdir -p "$PICKLE_ULTRA_STATE_DIR" "$PU_TMP" 2>/dev/null || true
 export TMPDIR="$PU_TMP"
@@ -100,5 +130,36 @@ pu_resolve_chrome() {
   return 1
 }
 
+# --- Chromium version, cached ----------------------------------------------
+# `chrome --version` costs a full process start (~140ms measured 2026-11-29)
+# and run.sh asked for it on every call — the wrapper asked again at launch, so
+# even a warm read paid it twice (~270ms of a 1.33s read). The answer changes
+# only when the binary does, so it is cached in the state dir, keyed by the
+# binary's path, mtime and size. A missing/renamed/rebuilt binary misses the
+# cache and is asked again; no stamp (unreadable) means no cache at all.
+pu_file_stamp() { stat -c '%Y:%s' "$1" 2>/dev/null || stat -f '%m:%z' "$1" 2>/dev/null; }
+pu_chrome_version_cache() { printf '%s/chrome-version' "${PICKLE_ULTRA_STATE_DIR:-$PU_HOME/.state}"; }
+
 # Full Chromium version ("159.0.8154.6"); empty on failure.
-pu_chrome_full_version() { "$1" --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+){3}' | head -1; }
+pu_chrome_full_version() {
+  local bin="${1:-}" key="" cache cv="" ck="" out tmp
+  [ -n "$bin" ] || return 0
+  local stamp; stamp="$(pu_file_stamp "$bin" || true)"
+  [ -n "$stamp" ] && key="$bin|$stamp"
+  cache="$(pu_chrome_version_cache)"
+  if [ -n "$key" ] && [ -r "$cache" ]; then
+    { IFS= read -r cv; IFS= read -r ck; } < "$cache" 2>/dev/null || true
+    if [ -n "${cv:-}" ] && [ "${ck:-}" = "$key" ]; then printf '%s\n' "$cv"; return 0; fi
+  fi
+  out=$("$bin" --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+){3}' | head -1)
+  [ -n "$out" ] || return 0
+  if [ -n "$key" ] && mkdir -p "$(dirname "$cache")" 2>/dev/null; then
+    tmp="$cache.$$"
+    # Written to a temp name and renamed: a concurrent run.sh must never read
+    # half a cache file.
+    if printf '%s\n%s\n' "$out" "$key" > "$tmp" 2>/dev/null; then
+      mv -f "$tmp" "$cache" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    fi
+  fi
+  printf '%s\n' "$out"
+}

@@ -25,6 +25,7 @@ run.sh <cmd>
   doctor                      환경 점검 (Node·Chromium·공유 라이브러리·권한) — 종료코드 0이면 정상
 %%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] next=<none|builtin-browser|builtin-browser-vault|ultra-vault-login>
 프로필(쿠키·세션): <tree>/.state/profile  (PICKLE_ULTRA_PROFILE로 변경)
+일회성 조회: PICKLE_ULTRA_EPHEMERAL=1 → 임시 프로필(/dev/shm 또는 /tmp), 종료 시 삭제
 USAGE
 }
 case "${1:-}" in ""|-h|--help|help) usage; exit 0 ;; esac
@@ -98,6 +99,18 @@ except Exception:
     for f in SingletonLock SingletonCookie SingletonSocket; do
       rm -f "${PICKLE_ULTRA_PROFILE:-$STATE/profile}/$f" 2>/dev/null || true
     done
+    # A throwaway profile (PICKLE_ULTRA_EPHEMERAL=1) is the daemon's to remove,
+    # and it does so on exit; this covers the case where it was killed without
+    # getting there. The path is the daemon's own record, so nothing else is at
+    # risk: it only ever names a directory the daemon created under /dev/shm,
+    # /tmp or PICKLE_ULTRA_EPHEMERAL_ROOT.
+    if [ -f "$STATE/ephemeral-profile" ]; then
+      edir=$(head -1 "$STATE/ephemeral-profile" 2>/dev/null || true)
+      case "$edir" in
+        */pu-ephemeral-*) rm -rf "$edir" 2>/dev/null || true ;;
+      esac
+      rm -f "$STATE/ephemeral-profile" 2>/dev/null || true
+    fi
     exit 0 ;;
   status) exec node "$HERE/cdp-client.mjs" --status ;;
   batch)  shift; exec "$HERE/batch.sh" "$@" ;;

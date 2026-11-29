@@ -1,5 +1,8 @@
 # Runtime state and secrets — never commit any of these.
 .state/
+# CAPTCHA / 2FA screenshots that bin/vault-login.mjs writes (relative to the
+# working directory when run from the tree root) — they show a live challenge.
+browser/
 .tmp/
 .tools/
 profile/

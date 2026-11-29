@@ -3,9 +3,9 @@
 // bin/cdp-daemon.mjs
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync, appendFileSync, writeSync, mkdtempSync, statfsSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import util from "node:util";
 var STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), ".local", "share", "pickle-ultra-browser");
 var SOCK = join(STATE_DIR, "cdp-daemon.sock");
@@ -20,6 +20,7 @@ var WRAPPER = process.env.CHROME_PATH || (() => {
 var PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(STATE_DIR, "profile");
 var HEADLESS = process.env.PICKLE_ULTRA_HEADLESS !== "0";
 var EPHEMERAL = process.env.PICKLE_ULTRA_EPHEMERAL === "1";
+var PINNED_PROFILE = process.env.PICKLE_ULTRA_PROFILE || "";
 var AsyncFunction = Object.getPrototypeOf(async function() {
 }).constructor;
 mkdirSync(STATE_DIR, { recursive: true, mode: 448 });
@@ -31,6 +32,94 @@ writeFileSync(PIDFILE, String(process.pid), { mode: 384 });
 try {
   chmodSync(PIDFILE, 384);
 } catch {
+}
+var ephemeralProfile = null;
+function ephemeralBase() {
+  const minMB = Number(process.env.PU_EPHEMERAL_MIN_MB || 96);
+  const cands = [process.env.PICKLE_ULTRA_EPHEMERAL_ROOT, "/dev/shm", "/tmp"].filter(Boolean);
+  let best = null, bestMB = 0;
+  for (const base of cands) {
+    try {
+      const st = statfsSync(base);
+      const mb = st.bavail * st.bsize / (1024 * 1024);
+      if (mb >= minMB && mb > bestMB) {
+        best = base;
+        bestMB = mb;
+      }
+    } catch {
+    }
+  }
+  return best ? { base: best, freeMB: Math.round(bestMB) } : null;
+}
+function sweepEphemeral(base) {
+  try {
+    for (const d of readdirSync(base)) {
+      const m = /^pu-ephemeral-(\d+)-/.exec(d);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      let alive = false;
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch (e) {
+        alive = e.code === "EPERM";
+      }
+      if (!alive) {
+        try {
+          rmSync(join(base, d), { recursive: true, force: true });
+        } catch {
+        }
+      }
+    }
+  } catch {
+  }
+}
+function prepareEphemeralProfile() {
+  if (!EPHEMERAL) return null;
+  if (PINNED_PROFILE) {
+    console.error("cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 with PICKLE_ULTRA_PROFILE pinned \u2014 using that profile as given and leaving it in place");
+    return null;
+  }
+  const pick = ephemeralBase();
+  if (!pick) {
+    console.error("cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 but no tmpfs has " + Number(process.env.PU_EPHEMERAL_MIN_MB || 96) + "MB free \u2014 keeping the persistent profile");
+    return null;
+  }
+  sweepEphemeral(pick.base);
+  try {
+    const dir = mkdtempSync(join(pick.base, `pu-ephemeral-${process.pid}-`));
+    chmodSync(dir, 448);
+    try {
+      writeFileSync(join(STATE_DIR, "ephemeral-profile"), dir + "\n", { mode: 384 });
+    } catch {
+    }
+    console.error(`cdp-daemon: PICKLE_ULTRA_EPHEMERAL=1 \u2014 throwaway profile ${dir} on ${pick.base} (${pick.freeMB}MB free); removed when this daemon exits`);
+    return dir;
+  } catch (e) {
+    console.error("cdp-daemon: could not create an ephemeral profile (" + e.message + ") \u2014 keeping the persistent profile");
+    return null;
+  }
+}
+function cleanupEphemeralProfile() {
+  if (!ephemeralProfile) return;
+  const dir = ephemeralProfile;
+  ephemeralProfile = null;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+  }
+  try {
+    rmSync(join(STATE_DIR, "ephemeral-profile"), { force: true });
+  } catch {
+  }
+}
+process.on("exit", cleanupEphemeralProfile);
+{
+  const dir = prepareEphemeralProfile();
+  if (dir) {
+    ephemeralProfile = dir;
+    PROFILE = join(dir, "profile");
+  }
 }
 function sandboxSupport() {
   const mode = String(process.env.PU_CHROME_SANDBOX || "auto").toLowerCase();
@@ -215,6 +304,47 @@ function onWsMessage(ev) {
     }
   }
 }
+function clearStaleSingletonLock(profileDir) {
+  try {
+    const target = readlinkSync(join(profileDir, "SingletonLock"));
+    const m = /^(.*)-(\d+)$/.exec(target);
+    if (!m) return;
+    const [, host, pidStr] = m;
+    const pid = Number(pidStr);
+    if (!pid) return;
+    if (host !== hostname()) {
+      for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+        try {
+          rmSync(join(profileDir, f), { force: true });
+        } catch {
+        }
+      }
+      return;
+    }
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = true;
+    } catch (e) {
+      alive = e.code === "EPERM";
+    }
+    if (alive) return;
+    for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+      try {
+        rmSync(join(profileDir, f), { force: true });
+      } catch {
+      }
+    }
+    try {
+      appendFileSync(
+        join(STATE_DIR, "cdp-daemon.log"),
+        (/* @__PURE__ */ new Date()).toISOString() + " cleared stale SingletonLock owner=" + target + "\n"
+      );
+    } catch {
+    }
+  } catch {
+  }
+}
 async function launchChrome() {
   const pinned = Number(process.env.PICKLE_ULTRA_CDP_PORT || 0);
   const candidates = [...new Set([pinned, 19222, 19223, 19224, 19225, 19226].filter(Boolean))];
@@ -241,9 +371,28 @@ async function launchChrome() {
     ...sb.usable ? [] : ["--no-sandbox", "--disable-setuid-sandbox"],
     "--mute-audio",
     "--disable-blink-features=AutomationControlled",
+    // Start-up work that is not a page: component/variations downloads, a sync
+    // connection, ping and domain-reliability POSTs, the crash reporter, the
+    // default-apps unpack and background-page extensions. Each one is a network
+    // round trip or a disk unpack before the first page; none changes what a
+    // page sees, and they are the same flags stock launchers (Playwright,
+    // Puppeteer) send. Measured 2026-11-29: 2.10s -> 1.82s from launch to a live
+    // DevTools endpoint on a fresh profile over this tree's filesystem, no
+    // measurable change on a warm profile, and no suite regression.
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-sync",
+    "--no-pings",
+    "--disable-domain-reliability",
+    "--disable-breakpad",
+    "--disable-default-apps",
+    "--disable-component-extensions-with-background-pages",
     `--lang=${process.env.PICKLE_ULTRA_LANG || "ko-KR"}`,
     "--accept-lang=ko-KR,ko;q=0.9,en;q=0.5",
     ...HEADLESS ? ["--headless=new", "--hide-scrollbars", "--window-size=1280,800"] : [],
+    // Extra flags from the caller (config.env PU_CHROME_ARGS="--foo --bar"),
+    // appended after ours so they can override a default that follows.
+    ...String(process.env.PU_CHROME_ARGS || "").trim().split(/\s+/).filter(Boolean),
     "about:blank"
   ];
   if (!sb.usable) {
@@ -267,7 +416,24 @@ async function launchChrome() {
     chmodSync(PROFILE, 448);
   } catch {
   }
-  chromeProc = spawn(WRAPPER, args, { stdio: ["ignore", logFd, logFd], env: process.env });
+  clearStaleSingletonLock(PROFILE);
+  let devtoolsUrl = null;
+  let errTail = "";
+  const onChromeStderr = (chunk) => {
+    const s = chunk.toString();
+    try {
+      writeSync(logFd, s);
+    } catch {
+    }
+    if (devtoolsUrl) return;
+    errTail = (errTail + s).slice(-8192);
+    const m = /DevTools listening on (ws:\/\/\S+)/.exec(errTail);
+    if (m) devtoolsUrl = m[1];
+  };
+  chromeProc = spawn(WRAPPER, args, { stdio: ["ignore", logFd, "pipe"], env: process.env });
+  chromeProc.stderr.on("data", onChromeStderr);
+  chromeProc.stderr.on("error", () => {
+  });
   chromeProc.on("exit", () => {
     chromeProc = null;
     ws = null;
@@ -280,17 +446,24 @@ async function launchChrome() {
     browserSignals.length = 0;
     popupTargets.clear();
   });
-  let ver = null;
-  for (let i = 0; i < 80 && !ver; i++) {
+  const waitStart = Date.now();
+  let delay = 30;
+  while (!devtoolsUrl && Date.now() - waitStart < 2e4) {
+    if (!chromeProc) throw new Error("chrome exited before the devtools endpoint came up (see cdp-chrome.log)");
     try {
       const r = await fetch(`http://127.0.0.1:${chromePort}/json/version`);
-      if (r.ok) ver = await r.json();
+      if (r.ok) {
+        const j = await r.json();
+        if (j.webSocketDebuggerUrl) devtoolsUrl = j.webSocketDebuggerUrl;
+      }
     } catch {
     }
-    if (!ver) await new Promise((r) => setTimeout(r, 250));
+    if (devtoolsUrl) break;
+    await new Promise((r) => setTimeout(r, delay));
+    if (Date.now() - waitStart > 3e3) delay = 100;
   }
-  if (!ver) throw new Error("chrome devtools endpoint never came up (see cdp-chrome.log)");
-  ws = new WebSocket(ver.webSocketDebuggerUrl);
+  if (!devtoolsUrl) throw new Error("chrome devtools endpoint never came up (see cdp-chrome.log)");
+  ws = new WebSocket(devtoolsUrl);
   await new Promise((res, rej) => {
     ws.onopen = res;
     ws.onerror = rej;
@@ -1381,6 +1554,7 @@ var server = createServer((sock) => {
           chrome: chromeProc ? "up" : "down",
           port: chromePort,
           profile: PROFILE,
+          ephemeral: Boolean(ephemeralProfile),
           spaces: [...spaces.values()].map((s) => ({ id: s.id, name: s.name, pages: s.pages.size }))
         }) + "\n");
         done(0);

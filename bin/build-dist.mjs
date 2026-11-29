@@ -60,8 +60,8 @@ const daemonWrapperPatch = {
   setup(build) {
     build.onLoad({ filter: /bin[\\/]cdp-daemon\.mjs$/ }, (args) => {
       let src = fs.readFileSync(args.path, "utf8");
-      const before = "const WRAPPER = process.env.CHROME_PATH || join(HERE, 'chrome-wrapper.sh');\nconst PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(HERE, 'profile');";
-      const after = "const WRAPPER = process.env.CHROME_PATH || (() => { const a = join(HERE, 'chrome-wrapper.sh'); if (existsSync(a)) return a; const b = join(HERE, '..', 'bin', 'chrome-wrapper.sh'); return existsSync(b) ? b : a; })();\nconst PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(STATE_DIR, 'profile');";
+      const before = "const WRAPPER = process.env.CHROME_PATH || join(HERE, 'chrome-wrapper.sh');\nlet PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(HERE, 'profile');";
+      const after = "const WRAPPER = process.env.CHROME_PATH || (() => { const a = join(HERE, 'chrome-wrapper.sh'); if (existsSync(a)) return a; const b = join(HERE, '..', 'bin', 'chrome-wrapper.sh'); return existsSync(b) ? b : a; })();\nlet PROFILE = process.env.PICKLE_ULTRA_PROFILE || join(STATE_DIR, 'profile');";
       if (!src.includes(before)) throw new Error("cdp-daemon WRAPPER/PROFILE lines not found — update the build patch");
       return { contents: src.replace(before, after), loader: "js", resolveDir: path.dirname(args.path) };
     });
