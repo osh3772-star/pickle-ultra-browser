@@ -63,6 +63,39 @@ to its user right away.
   [its README](extensions/vault-intake/README.md). A harness without the plugin still works,
   the vault is just filled by hand.
 
+## What it is good at
+
+A general-purpose browser tool hands the page to the model: a full accessibility
+snapshot, thousands of tokens on a normal page, read again on every call. A watch that
+visits the same pages every hour pays that again every hour — in tokens, in context and
+in wall-clock time. This harness is built the other way round.
+
+- **The caller reads fields, not pages (`Plan Replay`).** A site skill names the URLs and
+  `extractors.mjs` decides what survives, so a whole collection comes back as one JSON
+  line. Measured in the pilot: a course dashboard that took the host agent's built-in
+  browser **31 calls and about four minutes** came back from `plan-replay` as **1 call,
+  about 4.5 KB, 11–12 s** with a warm session. Running it again costs the same few
+  kilobytes instead of a fresh snapshot per URL.
+- **No browser at all when none is needed (`L0`).** A plain page is read with curl and
+  stdlib HTML→text: no Chromium launch, `elapsed_s=0.6–0.7` on a static page against
+  ~3.5 s for a cold browser read. Only pages that need a DOM reach L1.
+- **The second read is cheap (warm tabs).** One tab per purpose is reused instead of a
+  launch per call — median 1.27 s warm vs 3.51 s cold on loopback fixtures
+  (`bash tests/bench.sh`). A long-running watch stays flat instead of paying the launch
+  every time.
+- **A verdict instead of a guess.** One `%%CHAIN%%` line per page says usable, blocked or
+  login wall, so the agent does not spend a round of tokens working out what it got.
+
+### Which tool for the job
+
+| the job | reach for | why |
+|---|---|---|
+| scheduled checks, the same pages every hour, repeated lookups | **this harness** (`chain.sh`, `plan-replay`) | one call and a few KB per run; `L0` for static pages; the warm tab keeps the next read near a second instead of a launch |
+| many URLs, or structured fields out of pages | **this harness** (`batch-urls`, `extract`, `plan-replay`) | an extractor returns JSON, not page text — the model never reads the DOM |
+| a screen someone must operate live: sign-in, 2FA or a security keyboard, checkout, a form that ends in payment | the host agent's built-in browser and its secret-filling tool | needs the user's real session and a hand-over path; here it is refused up front (`F-AUTH`, `next=builtin-browser-vault`) |
+| a page behind a cloud challenge | the host agent's built-in browser | datacenter egress — reported as `F-BOT`/`F-IP`, not worked around |
+| one page, read once, maybe a click | either | `chain.sh` already picks the cheapest lane; for a single page the difference is small |
+
 ## What this is not
 
 - **Not a payment or hand-over browser.** Card numbers and anything that needs the human
@@ -266,6 +299,13 @@ Install configuration (sheet id, agent name) lives in
 (`%%CHAIN%% … next=none|builtin-browser|builtin-browser-vault|ultra-vault-login`)을 남겨 에이전트가 다음 수를
 스스로 정합니다.
 
+- **장점**: ① `Plan Replay`가 사이트 스킬 하나로 여러 페이지를 **1회 호출·수 KB JSON**으로 받습니다
+  (파일럿 실측: 내장 브라우저 31회·약 4분 → 1회·4.5KB·11~12초, 웜 세션). 모델이 페이지 스냅샷 대신
+  필드만 읽으니 반복 감시에서 토큰과 시간이 그대로 줄어듭니다. ② `L0`은 크로미움을 띄우지 않고
+  curl로 읽어 정적 페이지 0.6~0.7초(콜드 브라우저 읽기 약 3.5초). ③ 탭 재사용으로 두 번째 읽기부터
+  1.27초(콜드 3.51초, `bash tests/bench.sh`).
+- **언제 무엇을**: 정기 감시·반복 조회·대량 구조화 추출은 이 하네스, 실시간 조작·로그인·2FA·
+  결제·인계 화면은 상위 에이전트의 내장 브라우저.
 - **하는 일**: `read`/`open`/`click`/`type`/`scroll`/`shot`/`extract`/배치, 3레인(무브라우저 curl →
   raw CDP) 라우팅, 차단(F-BOT/F-IP)·빈 페이지(F-EMPTY)·로그인벽(F-AUTH) 구분.
 - **하지 않는 일**: 로그인·결제·비밀번호 입력·사용자 인계·PDF. 그건 상위 에이전트의 브라우저와
