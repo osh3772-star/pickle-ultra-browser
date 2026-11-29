@@ -40,7 +40,9 @@ to its user right away.
   What never goes to the built-in browser first: a **service root**
   (a university LMS, a portal, a shopping site, …). Only sign-in/payment paths
   (`*/login`, `*/order`, `*/checkout`, `*/payment`) are skipped up front, so a live
-  cookie session in the profile is used instead of being thrown away.
+  cookie session in the profile is used instead of being thrown away. The reverse — a
+  job that should not touch this harness at all — is judged first; see
+  [Route first (R0)](#route-first-r0-decide-before-you-chain).
 
   `next=` is a *signal to the calling agent*, never an automatic switch: nothing
   in this tree can call the host agent's browser tools, and it does not try.
@@ -62,6 +64,39 @@ to its user right away.
   back in chat — is an optional plugin under `extensions/vault-intake/`; see
   [its README](extensions/vault-intake/README.md). A harness without the plugin still works,
   the vault is just filled by hand.
+
+## Route first (R0): decide before you chain
+
+The chain is not a ritual to walk top to bottom on every URL. Judge the job first and go
+straight to the exit that fits; fall back only inside the route you chose. The ordered chain is
+the default for the jobs that fit nothing below.
+
+**Go to the host agent's own browser — do not touch this harness first**
+
+- **Payment, security keyboards, CAPTCHA / second-factor hand-over.** This tree does not fill
+  those fields and stops at `F-AUTH`; the host agent's browser and its secret-filling tool own
+  that screen.
+- **Live one-shot conversation.** Sending a message in a chat UI and reading the reply in the
+  same turn: there is no warm tab to reuse, so browser start-up dominates. Reading a
+  conversation, or collecting many messages, is still a job for this harness (`batch-urls`).
+- **Sites that block datacenter or foreign IPs** (cloud challenge, "unusual location" login
+  block). From a datacenter exit this ends as `F-BOT`/`F-IP` and is not worked around, so trying
+  it first buys nothing.
+- **Something that must stay open and playing for 20–30 minutes** (a lecture, a stream). The
+  daemon lives inside one shell call; a tab cannot outlive it.
+
+**Go to this harness — do not open the host browser**
+
+- **Scheduled checks and repeated lookups** — `plan-replay` returns one JSON line per run.
+- **Many URLs, or bulk body reading** — `batch-urls`, `extract`.
+- **Vault sign-in** — `next=ultra-vault-login`, or `PU_AUTO_LOGIN=1`.
+- **Static HTML** — `L0` (`fetch.sh`, 0.6–0.8 s, no browser at all).
+
+**Default chain `L0 → L1 → host browser`** — ordinary public reads and one-off lookups.
+
+Judge on the nature of the job, not on a domain list: a domain table can only pre-confirm a
+route that measurement has already settled. Record the decision in one line when reporting, e.g.
+`route=host reason=payment` / `route=harness reason=watch` / `route=chain`.
 
 ## What it is good at
 
@@ -94,6 +129,8 @@ in wall-clock time. This harness is built the other way round.
 | many URLs, or structured fields out of pages | **this harness** (`batch-urls`, `extract`, `plan-replay`) | an extractor returns JSON, not page text — the model never reads the DOM |
 | a screen someone must operate live: sign-in, 2FA or a security keyboard, checkout, a form that ends in payment | the host agent's built-in browser and its secret-filling tool | needs the user's real session and a hand-over path; here it is refused up front (`F-AUTH`, `next=builtin-browser-vault`) |
 | a page behind a cloud challenge | the host agent's built-in browser | datacenter egress — reported as `F-BOT`/`F-IP`, not worked around |
+| one message sent and its reply read in the same turn (a chat UI) | the host agent's built-in browser | no warm tab to reuse; start-up dominates, and the session is the user's |
+| something that must stay open or playing for 20–30 minutes | the host agent's built-in browser | the daemon ends with the shell call; a tab cannot outlive it |
 | one page, read once, maybe a click | either | `chain.sh` already picks the cheapest lane; for a single page the difference is small |
 
 ## What this is not
@@ -304,8 +341,11 @@ Install configuration (sheet id, agent name) lives in
   필드만 읽으니 반복 감시에서 토큰과 시간이 그대로 줄어듭니다. ② `L0`은 크로미움을 띄우지 않고
   curl로 읽어 정적 페이지 0.6~0.7초(콜드 브라우저 읽기 약 3.5초). ③ 탭 재사용으로 두 번째 읽기부터
   1.27초(콜드 3.51초, `bash tests/bench.sh`).
-- **언제 무엇을**: 정기 감시·반복 조회·대량 구조화 추출은 이 하네스, 실시간 조작·로그인·2FA·
-  결제·인계 화면은 상위 에이전트의 내장 브라우저.
+- **언제 무엇을 (`R0` 사전 판정)**: 체인을 순서대로 두드리기 전에 작업 성질로 먼저 가릅니다.
+  ① 결제·보안 키패드·캡차/2FA 인계, 실시간 단발 대화, 데이터센터/해외 IP 차단 사이트, 20~30분 연속
+  재생·유지는 **내장 브라우저 직행**. ② 정기 감시·반복 조회(`plan-replay`), 다중 URL·대량 추출
+  (`batch-urls`·`extract`), 볼트 자동 로그인, 정적 HTML(`L0`)은 **이 하네스 직행**. ③ 그 외 일반 공개
+  읽기·단발 조회만 `L0 → L1 → 내장` 기본 체인.
 - **하는 일**: `read`/`open`/`click`/`type`/`scroll`/`shot`/`extract`/배치, 3레인(무브라우저 curl →
   raw CDP) 라우팅, 차단(F-BOT/F-IP)·빈 페이지(F-EMPTY)·로그인벽(F-AUTH) 구분.
 - **하지 않는 일**: 로그인·결제·비밀번호 입력·사용자 인계·PDF. 그건 상위 에이전트의 브라우저와

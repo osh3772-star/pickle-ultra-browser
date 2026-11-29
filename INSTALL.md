@@ -17,6 +17,13 @@ refuses to do). The notice you must give the user is in [NOTICE-TO-USER.md](NOTI
 The intake path is a private Google Sheet when the agent's Google account is connected, and
 a form file the user fills in on their phone and sends back when it is not (step 5).
 
+Before pointing it at a real job, apply **Route first (R0)** from [README.md](README.md) — the
+chain is not walked top to bottom on every URL. Payment / security-keyboard / CAPTCHA / 2FA
+hand-over screens, live one-shot chat, sites that block datacenter or foreign IPs, and anything
+that must stay open or playing for 20–30 minutes go to the host agent's own browser. Scheduled
+and repeated reads, bulk URLs, vault sign-in and static HTML start here. Everything else walks
+the chain.
+
 ---
 
 ## 0. The one place to change the repository URL
