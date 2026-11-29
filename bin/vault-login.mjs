@@ -595,7 +595,8 @@ try {
     // which is the state the chain should use before any sign-in. A page with
     // no password field, no identifier field and no sign-in URL is a session.
     const st = await p.evaluate(detectState).catch(() => null);
-    const stillOnForm = !st || st.hasPasswordField || st.authedSignal === false && /signin|ServiceLogin|identifier|passwd|로그인/i.test(String(st.url || ''));
+    const stillOnForm = !st || st.hasPasswordField || st.isCaptcha || st.isVerify
+      || st.authedSignal === false && /signin|ServiceLogin|identifier|passwd|로그인/i.test(String(st.url || ''));
     password = '';
     if (st && !stillOnForm) {
       writeState({ ok: true, status: 'already_signed_in', after: st });
