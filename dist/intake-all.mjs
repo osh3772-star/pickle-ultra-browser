@@ -151,6 +151,15 @@ async function readSheet3(sheetId, rng, gogBin) {
   }
   return { rows, code: null };
 }
+function maskId(id) {
+  const s = String(id || "");
+  return s.length > 6 ? s.slice(0, 6) + "\u2026" : s;
+}
+async function driveDelete(sheetId, gogBin) {
+  if (!sheetId) return "no-id";
+  const { code } = await runGog(["drive", "delete", sheetId, "--force", "--permanent"], gogBin);
+  return code;
+}
 function configDir() {
   return process.env.PU_CONFIG_DIR || path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "pickle-ultra");
 }
@@ -166,6 +175,22 @@ function loadConfig() {
   } catch {
   }
   return cfg;
+}
+function saveConfig(cfg) {
+  const dir = configDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 448 });
+  try {
+    fs.chmodSync(dir, 448);
+  } catch {
+  }
+  const file = configFile();
+  const tmp = file + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { encoding: "utf8", mode: 384 });
+  fs.renameSync(tmp, file);
+  try {
+    fs.chmodSync(file, 384);
+  } catch {
+  }
 }
 function inboxPath(fmt = "tsv") {
   const explicit = process.env.PICKLE_ULTRA_INBOX || process.env.PU_INBOX || "";
@@ -499,7 +524,7 @@ ${msg ? "error: " + msg + "\n" : ""}`);
 }
 
 // extensions/vault-intake/intake-all.mjs
-var USAGE = "intake-all.mjs [--source auto|sheet|file] [--file PATH] [--sheet-id ID] [--range RANGE] [--gog gog] [--attachments-dir DIR]";
+var USAGE = "intake-all.mjs [--source auto|sheet|file] [--file PATH] [--sheet-id ID] [--range RANGE] [--gog gog] [--attachments-dir DIR] [--delete-sheet] [--drop-sheet] [--dry-run]";
 var VAULT = process.env.PICKLE_ULTRA_VAULT || path2.join(REPO, "agent-vault", "vault.py");
 async function storeValue(name, user, password) {
   const payload = Buffer.from(user + "	" + password, "utf8");
@@ -530,12 +555,17 @@ async function handleSheet(sheetId, rng, gogBin, tab) {
   if (got.code) return { rc: 0, code: got.code };
   let acted = 0;
   let rc = 0;
+  let stored = 0;
+  let waiting = 0;
+  let failed = 0;
+  let clearedNo = 0;
   for (let idx = 0; idx < got.rows.length; idx++) {
     const [siteRaw, userRaw, pwRaw] = got.rows[idx];
     const rowNo = idx + 2;
     const user = (userRaw || "").trim();
     const password = (pwRaw || "").trim();
     if (!password) {
+      if ((siteRaw || "").trim() || user) waiting += 1;
       continue;
     }
     acted += 1;
@@ -547,15 +577,41 @@ async function handleSheet(sheetId, rng, gogBin, tab) {
     else if (!await storeValue(name, user, password)) failure = "store";
     const cleared = await clearSheetRow(sheetId, rowNo, gogBin, tab) ? "yes" : "no";
     if (failure) {
+      failed += 1;
+      if (cleared !== "yes") clearedNo += 1;
       console.log(`fail code=${failure} row=${rowNo} cleared=${cleared}`);
       rc = 1;
       continue;
     }
+    stored += 1;
     console.log(`ok site=${name} row=${rowNo} cleared=${cleared}`);
-    if (cleared !== "yes") rc = 1;
+    if (cleared !== "yes") {
+      clearedNo += 1;
+      rc = 1;
+    }
   }
   if (acted === 0) console.log("skip empty");
-  return { rc, code: null };
+  return { rc, code: null, stored, waiting, failed, clearedNo };
+}
+async function deleteSheetFile(cfg, sheetId, gogBin) {
+  const code = await driveDelete(sheetId, gogBin);
+  if (code) {
+    console.log(`sheet deleted=no reason=delete-failed id_masked=${maskId(sheetId)}`);
+    return false;
+  }
+  const fresh = loadConfig();
+  for (const k of ["sheet_id", "sheet_url", "sheet_range", "sheet_title", "sheet_created"]) {
+    if (k in fresh) delete fresh[k];
+  }
+  saveConfig(fresh);
+  console.log(`sheet deleted=yes id_masked=${maskId(sheetId)}`);
+  return true;
+}
+function deleteGuard(cfg, sheetId, namedId) {
+  if (!sheetId) return "no-sheet-configured";
+  if (namedId && cfg.sheet_id && namedId !== cfg.sheet_id) return "user-sheet";
+  if (cfg.sheet_created !== "yes") return "user-sheet";
+  return "";
 }
 async function handleFile(file, attachmentsDir) {
   if (!fs2.existsSync(file)) {
@@ -651,7 +707,10 @@ async function main(argv) {
       "sheet-id": "value",
       range: "value",
       gog: "value",
-      "attachments-dir": "value"
+      "attachments-dir": "value",
+      "delete-sheet": "flag",
+      "drop-sheet": "flag",
+      "dry-run": "flag"
     },
     USAGE
   );
@@ -672,8 +731,26 @@ error: argument --source: invalid choice: '${sourceArg}'
   const attachmentsDir = opts.attachments_dir || process.env.PICKLE_ULTRA_ATTACH_DIR || "";
   const cfg = loadConfig();
   const sheetId = opts.sheet_id || cfg.sheet_id || "";
+  const guard = deleteGuard(cfg, sheetId, opts.sheet_id || "");
+  const wantsDelete = Boolean(opts.delete_sheet || opts.drop_sheet);
+  if (wantsDelete && opts.dry_run) {
+    console.log(
+      `dry-run would=delete-sheet id_masked=${maskId(sheetId)} guard=${guard || "ok"}`
+    );
+    return 0;
+  }
+  if (opts.drop_sheet) {
+    if (guard) {
+      console.log(`sheet deleted=no reason=${guard}${sheetId ? " id_masked=" + maskId(sheetId) : ""}`);
+      return 1;
+    }
+    return await deleteSheetFile(cfg, sheetId, gogBin) ? 0 : 1;
+  }
   let source = sourceArg;
   if (source === "auto") source = sheetId ? "sheet" : "file";
+  if (wantsDelete && source === "file") {
+    console.log(`sheet deleted=no reason=no-sheet-configured`);
+  }
   if (source === "sheet") {
     if (!sheetId) {
       if (sourceArg === "auto") {
@@ -687,7 +764,22 @@ error: argument --source: invalid choice: '${sourceArg}'
       const tab = cfg.sheet_tab || "in";
       const rng = opts.range || cfg.sheet_range || tab + "!A2:C200";
       const got = await handleSheet(sheetId, rng, gogBin, tab);
-      if (got.code === null) return got.rc;
+      if (got.code === null) {
+        if (wantsDelete) {
+          if (guard) {
+            console.log(`sheet deleted=no reason=${guard} id_masked=${maskId(sheetId)}`);
+          } else if (!got.stored) {
+            console.log(`sheet deleted=no reason=rows-remaining id_masked=${maskId(sheetId)}`);
+          } else if (got.waiting || got.failed) {
+            console.log(`sheet deleted=no reason=rows-remaining id_masked=${maskId(sheetId)}`);
+          } else if (got.clearedNo) {
+            console.log(`sheet deleted=no reason=cleared-no id_masked=${maskId(sheetId)}`);
+          } else {
+            await deleteSheetFile(cfg, sheetId, gogBin);
+          }
+        }
+        return got.rc;
+      }
       if (sourceArg !== "auto") {
         console.log("fail code=" + got.code);
         return 1;
