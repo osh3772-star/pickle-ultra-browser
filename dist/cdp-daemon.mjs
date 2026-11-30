@@ -42,6 +42,72 @@ function limitDepth(entries, maxDepth) {
   return { entries: kept, dropped, limited: dropped > 0 };
 }
 
+// bin/check-plan.mjs
+var ELEMENT_ID_ATTR = "data-pu-id";
+function lookupFor(target) {
+  let id = "";
+  let sel = "";
+  if (target && typeof target === "object") {
+    id = target.id ? String(target.id) : "";
+    sel = target.selector ? String(target.selector) : "";
+  } else {
+    const t = String(target == null ? "" : target);
+    if (/^e\d+$/.test(t)) id = t;
+    else sel = t;
+  }
+  if (id) return `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(id)} + '"]')`;
+  return `document.querySelector(${JSON.stringify(sel)})`;
+}
+function followLabelJs(name = "__puSelectControl") {
+  return `
+  const ${name} = (n) => {
+    if (!n || !n.tagName || String(n.tagName).toLowerCase() !== 'label') return n;
+    const doc = n.ownerDocument || document;
+    const c = n.control || (n.htmlFor && doc && doc.getElementById ? doc.getElementById(String(n.htmlFor)) : null);
+    return c || n;
+  };`;
+}
+var ARIA_CHECKED_ROLES = ["checkbox", "menuitemcheckbox", "option", "radio", "switch", "menuitemradio", "treeitem"];
+function checkFactsScript(target) {
+  return `(() => {
+  const __puCheckFacts = 1;
+  const el0 = ${lookupFor(target)};
+  if (!el0) return { found: 0 };${followLabelJs("__puCheckControl")}
+  const el = __puCheckControl(el0);
+  const tag = String(el.tagName || '').toLowerCase();
+  const attr = (n) => String((el.getAttribute && el.getAttribute(n)) || '');
+  const type = tag === 'input' ? String(el.type || '').toLowerCase() : '';
+  const role = attr('role').toLowerCase();
+  const out = { found: 1, tag: tag, type: type, role: role,
+    name: attr('name').slice(0, 60), id: attr('id').slice(0, 60),
+    labelled: el !== el0 ? 1 : 0, disabled: el.disabled ? 1 : 0,
+    native: 0, aria: 0, checked: 0, mixed: 0, ariaMissing: 0, hidden: 0 };
+  if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+    out.native = 1;
+    out.checked = el.checked ? 1 : 0;
+    out.mixed = el.indeterminate ? 1 : 0;
+  } else if (${JSON.stringify(ARIA_CHECKED_ROLES)}.indexOf(role) >= 0) {
+    out.aria = 1;
+    const ac = attr('aria-checked').toLowerCase();
+    if (!ac) out.ariaMissing = 1;
+    out.checked = ac === 'true' ? 1 : 0;
+    out.mixed = ac === 'mixed' ? 1 : 0;
+  }
+  // Is it in the layout at all? A control with no box cannot be pressed at its
+  // centre, and saying "not on screen" is more use than letting the press fail
+  // with a rect of 0x0.
+  try {
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    const cs = view && view.getComputedStyle ? view.getComputedStyle(el) : null;
+    const rects = el.getClientRects ? el.getClientRects() : null;
+    const hasBox = (rects && rects.length) || el.offsetWidth || el.offsetHeight;
+    if (!hasBox) out.hidden = 1;
+    else if (cs && (cs.visibility === 'hidden' || cs.display === 'none')) out.hidden = 1;
+  } catch (e) { out.hidden = 0; }
+  return out;
+})()`;
+}
+
 // bin/cdp-daemon.mjs
 var STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), ".local", "share", "pickle-ultra-browser");
 var SOCK = join(STATE_DIR, "cdp-daemon.sock");
@@ -537,7 +603,7 @@ function ensureChrome() {
   }
   return readyPromise;
 }
-var ELEMENT_ID_ATTR = "data-pu-id";
+var ELEMENT_ID_ATTR2 = "data-pu-id";
 var MAX_SNAPSHOT_ELEMENTS = 300;
 var AX_INTERACTIVE_ROLES = /* @__PURE__ */ new Set([
   "button",
@@ -574,7 +640,7 @@ var AX_CLICKABLE_ROLES = /* @__PURE__ */ new Set([
   "gridcell"
 ]);
 var SNAPSHOT_SCRIPT = `(() => {
-  const ATTR = '${ELEMENT_ID_ATTR}';
+  const ATTR = '${ELEMENT_ID_ATTR2}';
   document.querySelectorAll('[' + ATTR + ']').forEach((el) => el.removeAttribute(ATTR));
   const SELECTOR = [
     'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
@@ -602,25 +668,42 @@ var SNAPSHOT_SCRIPT = `(() => {
     };
     const type = el.getAttribute('type');
     if (type) item.type = type;
-    const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
-    if (text) item.text = text;
+    // P-49 (2026-11-30): the name is cut for the payload, but its TRUE length is
+    // sent too, so the shell's marker (bin/mark-line.mjs) can say the name was
+    // cut instead of letting a 60-character prefix pass as the whole label.
+    const textFull = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (textFull) { item.text = textFull.slice(0, 120); item.textLen = textFull.length; }
     const label = el.getAttribute('aria-label');
-    if (label) item.label = label.slice(0, 120);
+    if (label) { item.label = String(label).slice(0, 120); item.labelLen = String(label).replace(/\\s+/g, ' ').trim().length; }
     const placeholder = el.getAttribute('placeholder');
-    if (placeholder) item.placeholder = placeholder.slice(0, 120);
+    if (placeholder) { item.placeholder = String(placeholder).slice(0, 120); item.placeholderLen = String(placeholder).replace(/\\s+/g, ' ').trim().length; }
     if (el.tagName === 'A' && el.href) item.href = el.href.slice(0, 300);
+    // A field's value is NOT listed (P-49): only whether it holds one and how
+    // long it is. The value of a filled form field is the caller's data, and a
+    // card/PIN number would become a value in a log \u2014 value_len=0 is a measured
+    // empty field, and no field at all is a field not measured.
     if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && type !== 'password') {
-      if (el.value) item.value = String(el.value).slice(0, 200);
+      const v = el.value == null ? '' : String(el.value);
+      item.valueLen = v.length;
+      if (v) item.value = v.slice(0, 200);
     }
-    if (el.tagName === 'SELECT' && el.value) item.value = String(el.value).slice(0, 200);
+    if (el.tagName === 'SELECT') {
+      const v = el.value == null ? '' : String(el.value);
+      item.valueLen = v.length;
+      if (v) item.value = v.slice(0, 200);
+    }
     if ('checked' in el && (type === 'checkbox' || type === 'radio')) item.checked = Boolean(el.checked);
     if (el.disabled) item.disabled = true;
     out.push(item);
   }
-  return { url: location.href, title: document.title, elements: out, truncated };
+  // The cap this listing stopped at (P-46, 2026-11-30). The shell prints it as
+  // refs_cap= only when truncated is set; carrying it here keeps the number in
+  // one place (MAX_SNAPSHOT_ELEMENTS above) instead of a second copy in run.sh.
+  return { url: location.href, title: document.title, elements: out, truncated,
+    cap: ${MAX_SNAPSHOT_ELEMENTS} };
 })()`;
 function buildRectScript(ref) {
-  const lookup = ref.id ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')` : `document.querySelector(${JSON.stringify(ref.selector)})`;
+  const lookup = ref.id ? `document.querySelector('[${ELEMENT_ID_ATTR2}="' + ${JSON.stringify(ref.id)} + '"]')` : `document.querySelector(${JSON.stringify(ref.selector)})`;
   return `(() => {
     const el = ${lookup};
     if (!el) return null;
@@ -630,7 +713,7 @@ function buildRectScript(ref) {
   })()`;
 }
 function buildFocusScript(ref) {
-  const lookup = ref.id ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')` : `document.querySelector(${JSON.stringify(ref.selector)})`;
+  const lookup = ref.id ? `document.querySelector('[${ELEMENT_ID_ATTR2}="' + ${JSON.stringify(ref.id)} + '"]')` : `document.querySelector(${JSON.stringify(ref.selector)})`;
   return `(() => { const el = ${lookup}; if (!el) return false; el.focus(); return true; })()`;
 }
 var CHALLENGE_PROBE_SCRIPT = `(() => {
@@ -891,7 +974,7 @@ var PUPage = class {
     if (typeof opts.ref === "number") return opts.ref;
     let selector = opts.selector || null;
     if (!selector && typeof opts.ref === "string" && opts.ref) {
-      selector = /^e\d+$/.test(opts.ref) ? "[" + ELEMENT_ID_ATTR + '="' + opts.ref + '"]' : opts.ref;
+      selector = /^e\d+$/.test(opts.ref) ? "[" + ELEMENT_ID_ATTR2 + '="' + opts.ref + '"]' : opts.ref;
     }
     if (!selector) return null;
     const tagged = await this.evaluate((sel) => {
@@ -1184,6 +1267,37 @@ var PUPage = class {
   async dialogState() {
     const s = sessions.get(this.sessionId);
     return { seq: Number(s && s.dialogSeq || 0), last: s && s.lastDialog || null };
+  }
+  // docState(): which document the tab is showing, as Chrome sees it (P-40,
+  // 2026-11-30). A real navigation replaces the loaderId; a page that never
+  // moved keeps it. `run.sh check` reads this before and after its press, so the
+  // verdict's `nav=1` is a document that actually changed — a checkbox handler
+  // that submits is visible without guessing from the URL (a same-document
+  // pushState keeps the loaderId and does not count as a new document).
+  async docState() {
+    try {
+      const ft = await this.cdp("Page.getFrameTree");
+      const f = ft && ft.frameTree && ft.frameTree.frame;
+      return {
+        url: f && f.url || "",
+        loaderId: f && f.loaderId || null,
+        unreachableUrl: f && f.unreachableUrl || null,
+        browserNow: Date.now()
+      };
+    } catch {
+      return { url: "", loaderId: null, browserNow: Date.now() };
+    }
+  }
+  // checkFacts(target) — what a checkbox/radio IS and what it holds now (P-40).
+  // Facts only: is it checkable, checked, indeterminate, disabled, still in the
+  // layout. The decision (click or not, and which refusals) is check-plan.mjs's,
+  // and the press itself is this daemon's existing click() — so the hit test and
+  // the ref rule are the same ones every other press uses.
+  async checkFacts(target) {
+    const r = parseRef(target);
+    const facts = await this.evaluate(checkFactsScript(r));
+    if (!facts) throw new Error("element_not_found: " + refLabel(target) + " is not on the page - take a fresh elements()");
+    return facts;
   }
   // --- Async event signals (2026-11-27) ---
   // drainEvents(): curated async signals since THIS page's last drain,
