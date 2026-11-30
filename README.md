@@ -435,13 +435,19 @@ liveness check plus **one restart per day at 00:00** keeps both properties:
 
 # or systemd — one loop, one owner
 #   ExecStart=…/examples/keepalive/daemon-keepalive.sh loop --interval 3600 --daily-at 00:00
+#   Environment=AI_GW_LOCK_DIR=/opt/pickle-ai-gw/.run/locks   # so a restart never interrupts an answer
 ```
 
-`check` starts nothing (exit 0 up / 3 down); `ensure` warms only when down and
-switches idle auto-stop off (`run.sh keep`) so the daemon stays warm; the daily
-`restart` bounds uptime. `00:00` is the shipped default and `--daily-at` moves
-it — the schedule belongs to the deployment, not to the code. Details, log
-format and troubleshooting: [docs/DAEMON-KEEPALIVE.md](docs/DAEMON-KEEPALIVE.md).
+`check` starts nothing (exit 0 up / 3 down) and only believes the daemon's own
+status object; `ensure` warms only when down and switches idle auto-stop off
+(`run.sh keep`) so the daemon stays warm; the daily `restart` bounds uptime. The
+restart is **deferred while an answer is being written** — a page held by a
+running script, or a `pickle-ai-gw` run lock with a live pid (`--ai-gw-lock-dir`,
+`$AI_GW_LOCK_DIR`) — and the daily stamp is only written once the restart came
+back up, so a busy spell or a failed warm never costs the day (`--force`
+overrides; a deferred `restart` exits 76). `00:00` is the shipped default and
+`--daily-at` moves it — the schedule belongs to the deployment, not to the code.
+Details, log format and troubleshooting: [docs/DAEMON-KEEPALIVE.md](docs/DAEMON-KEEPALIVE.md).
 
 ## Answer artifacts: the note rule
 
@@ -463,6 +469,7 @@ bin/          run.sh chain.sh fetch.sh detect-page.py detect-code.sh doctor.sh s
               pu-config.sh pu-config.mjs idle-stop.sh
 tests/        HTTP fixture server, fixture pages and the suites (run-tests.sh runs them all)
 examples/     keepalive/ — always-on daemon: hourly socket check, 00:00 daily restart
+                                    (deferred while an answer is in flight)
 docs/         PARITY.md (what was ported and why not), DAEMON-KEEPALIVE.md, NOTES.md
 agent-vault/  vault.py (encrypted store; keys/ and entries/ are gitignored)
 extensions/   vault-intake/  optional: automatic intake (Sheet or file), + selftest-intake.sh
@@ -541,8 +548,10 @@ Install configuration (sheet id, agent name) lives in
   순서대로 재생합니다. 로그인은 `vault-login.mjs` 자식 프로세스 몫이라 값이 실행기로 오지 않습니다.
 - **한계**: 데이터센터 IP라 Cloudflare Managed Challenge는 통과하지 못합니다(정상 동작입니다).
 - **상시 운용(기본 `00:00`)**: `examples/keepalive/daemon-keepalive.sh` — 1시간마다 소켓에 실제로 물어
-  살아 있으면 그대로, 죽어 있으면 `run.sh warm`으로 재기동(처음 한 번 `run.sh keep`으로 유휴 자동 종료를
-  끕니다), 하루 한 번 **00:00**(`--daily-at`로 변경)에 `stop`→`warm` 재시작. `check`는 아무것도 켜지
+  상태 객체(`daemon:"up"`)로 확인하고, 죽어 있으면 `run.sh warm`으로 재기동(처음 한 번 `run.sh keep`으로
+  유휴 자동 종료를 끕니다), 하루 한 번 **00:00**(`--daily-at`로 변경)에 `stop`→`warm` 재시작. 재시작 전에는
+  `daemon-busy.mjs`로 **답변 생성 중인지**(붙잡힌 페이지·`pickle-ai-gw` 실행 락) 먼저 보고, 작업 중이면
+  아무것도 멈추지 않고 다음 틱에 다시 시도합니다(일일 스탬프도 성공했을 때만). `check`는 아무것도 켜지
   않고 상태만 답합니다(0=up, 3=down). 자세히는 [docs/DAEMON-KEEPALIVE.md](docs/DAEMON-KEEPALIVE.md).
 - **답변 노트 규칙**: 이 하네스는 MD 답변 파일을 쓰지 않고, 노트 형식(frontmatter·목차·manifest·검색·
   재사용)의 구현은 `pickle-ai-gw`의 `lib/notes.mjs` + `bin/ai-gw-notes` 하나입니다. 완성 답변은

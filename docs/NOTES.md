@@ -80,20 +80,27 @@ debris; that is why the split is a directory boundary and not a suffix.
   reasoning, status, chars, tags, prompt, prompt_short}` per note. `path` is
   relative to the vault, so an embedding index added later reads `path`, opens
   the note and keeps its vectors keyed by `id` — no file moves, no note rewrite.
+  `prompt` is the question with whitespace collapsed and its **case kept**
+  (`version` 2; a version-1 manifest stored it lowercased, so a reader that meets
+  one compares against the notes instead).
+- Every vault write (`note`, manifest, MOC) is a temp file + `rename(2)`: a
+  concurrent reader — another ask, a search, an indexer, Obsidian — sees the old
+  bytes or the new ones, never half of either.
 - Rebuilt from the notes at any time: `ai-gw-notes rebuild` (or
   `ai-gw notes rebuild`). A month whose notes are gone loses its MOC.
 
 **Search** — `ai-gw notes search "<query>" [--tag t]… [--limit N]` prints, per
 hit, the relative `path`, a frontmatter summary and up to three matching lines
 (body lines before frontmatter lines), then one `status=ok hits=… scanned=…`
-line. Quiet text on purpose: a model can quote it as-is.
+line. Words match with their case (`SELECT` is not `select`); tags are labels and
+are compared folded. Quiet text on purpose: a model can quote it as-is.
 
 **Reuse** — `ai-gw ask` consults the vault *before* the lock and the socket. A
-note with the same prompt (whitespace and case normalised), the same provider,
-model and reasoning, `status: ok`, inside the age window (24 h by default) is
-returned as the answer: `status=ok reused=<note path> turns=0`, no daemon, no
-browser, no duplicate note. `--max-age` moves the window, `--no-reuse` forces a
-fresh ask.
+note with the same prompt (**whitespace collapsed, case kept** — `SELECT * FROM t`
+and `select * from t` are different questions), the same provider, model and
+reasoning, `status: ok`, inside the age window (24 h by default) is returned as
+the answer: `status=ok reused=<note path> turns=0`, no daemon, no browser, no
+duplicate note. `--max-age` moves the window, `--no-reuse` forces a fresh ask.
 
 ## Why this tree does not carry the vault itself
 
