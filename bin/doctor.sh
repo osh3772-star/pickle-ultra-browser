@@ -199,33 +199,57 @@ fi
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
 VROOT="$PU_HOME/agent-vault"
 . "$HERE/vault-probe.sh" 2>/dev/null || true
+. "$HERE/vault-perms.sh" 2>/dev/null || true
+vq() {
+  local v
+  v="$(pu_perm_verdict "${1:-}" "${2:-data}" 2>/dev/null)"
+  [ -n "$v" ] || v=unknown
+  printf '%s\n' "$v"
+}
 if [ -d "$VROOT/keys" ] || [ -d "$VROOT/entries" ]; then
   VBAD=""; VWARN=""; VUNKNOWN=""; VCRIT=0
   for d in "$VROOT/keys" "$VROOT/entries"; do
     [ -d "$d" ] || continue
     M="$(mode_of "$d")"
     if [ -z "$M" ]; then VUNKNOWN="$VUNKNOWN $d"; continue; fi
-    [ "$M" = "700" ] || VBAD="$VBAD $d=$M"
+    case "$(vq "$M" dir)" in
+      ok) ;;
+      exposed)      VBAD="$VBAD $d=$M(readable by others)" ;;
+      not_writable) VBAD="$VBAD $d=$M(owner cannot write)" ;;
+      odd)          VWARN="$VWARN $d=$M(owner-only, not 700)" ;;
+      *)            VBAD="$VBAD $d=$M(no rule)" ;;
+    esac
   done
   # The key decrypts every entry: readable by anyone else is critical.
   for f in "$VROOT/keys/vault.key"; do
     [ -f "$f" ] || continue
     M="$(mode_of "$f")"
     if [ -z "$M" ]; then VUNKNOWN="$VUNKNOWN $f"; VCRIT=1; continue; fi
-    if [ "$M" != "600" ]; then VBAD="$VBAD $f=$M"; VCRIT=1; fi
+    case "$(vq "$M" key)" in
+      ok) ;;
+      exposed)    VBAD="$VBAD $f=$M(readable by others)"; VCRIT=1 ;;
+      unreadable) VBAD="$VBAD $f=$M(owner cannot read it)"; VCRIT=1 ;;
+      odd)        VWARN="$VWARN $f=$M(owner-only, not 600/400)" ;;
+      *)          VBAD="$VBAD $f=$M(no rule)"; VCRIT=1 ;;
+    esac
   done
   for f in "$VROOT/meta.json" "$VROOT"/entries/*.enc; do
     [ -f "$f" ] || continue
     M="$(mode_of "$f")"
     if [ -z "$M" ]; then VUNKNOWN="$VUNKNOWN $f"; continue; fi
-    [ "$M" = "600" ] || VWARN="$VWARN $f=$M"
+    case "$(vq "$M" data)" in
+      ok) ;;
+      exposed)    VWARN="$VWARN $f=$M(readable by others)" ;;
+      unreadable) VWARN="$VWARN $f=$M(owner cannot read it)" ;;
+      *)          VWARN="$VWARN $f=$M(not 600/400)" ;;
+    esac
   done
   if [ -n "$VBAD" ] || [ -n "$VUNKNOWN" ]; then
-    bad "vault" "wrong or unreadable permissions:${VBAD}${VUNKNOWN:+ unreadable:$VUNKNOWN}${VWARN:+ also >0600:$VWARN} — fix: chmod 700 agent-vault/keys agent-vault/entries && chmod 600 agent-vault/keys/vault.key agent-vault/meta.json agent-vault/entries/*.enc" "$VCRIT"
+    bad "vault" "wrong or unreadable permissions:${VBAD}${VUNKNOWN:+ unreadable:$VUNKNOWN}${VWARN:+ also:$VWARN} — fix: chmod 700 agent-vault/keys agent-vault/entries && chmod 600 agent-vault/keys/vault.key agent-vault/meta.json agent-vault/entries/*.enc (400 is also accepted on files — read-only is not a fault)" "$VCRIT"
   elif [ -n "$VWARN" ]; then
-    warn "vault" "encrypted files are more readable than 0600:${VWARN} — chmod 600 agent-vault/meta.json agent-vault/entries/*.enc"
+    warn "vault" "file modes worth a look:${VWARN} — chmod 600 agent-vault/meta.json agent-vault/entries/*.enc"
   else
-    ok "vault" "keys/ and entries/ 700, key/meta/entries 600"
+    ok "vault" "keys/ and entries/ 700, key/meta/entries 600 (400 accepted)"
   fi
 else
   skip "vault" "not initialized yet — python3 agent-vault/vault.py init"

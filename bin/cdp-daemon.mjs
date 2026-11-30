@@ -56,6 +56,9 @@ import util from 'node:util';
 // their own module because they are the part that can be wrong in interesting
 // ways and this way tests/test-snapfold.sh checks them without a browser.
 import { foldEntries, limitDepth } from './snapfold.mjs';
+// "What does this checkbox hold, and may it be pressed?" — the page reports facts
+// only; bin/check-plan.mjs decides and holds the rule (P-40, 2026-11-30).
+import { checkFactsScript } from './check-plan.mjs';
 
 const STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), '.local', 'share', 'pickle-ultra-browser');
 const SOCK = join(STATE_DIR, 'cdp-daemon.sock');
@@ -586,22 +589,39 @@ const SNAPSHOT_SCRIPT = `(() => {
     };
     const type = el.getAttribute('type');
     if (type) item.type = type;
-    const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
-    if (text) item.text = text;
+    // P-49 (2026-11-30): the name is cut for the payload, but its TRUE length is
+    // sent too, so the shell's marker (bin/mark-line.mjs) can say the name was
+    // cut instead of letting a 60-character prefix pass as the whole label.
+    const textFull = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (textFull) { item.text = textFull.slice(0, 120); item.textLen = textFull.length; }
     const label = el.getAttribute('aria-label');
-    if (label) item.label = label.slice(0, 120);
+    if (label) { item.label = String(label).slice(0, 120); item.labelLen = String(label).replace(/\\s+/g, ' ').trim().length; }
     const placeholder = el.getAttribute('placeholder');
-    if (placeholder) item.placeholder = placeholder.slice(0, 120);
+    if (placeholder) { item.placeholder = String(placeholder).slice(0, 120); item.placeholderLen = String(placeholder).replace(/\\s+/g, ' ').trim().length; }
     if (el.tagName === 'A' && el.href) item.href = el.href.slice(0, 300);
+    // A field's value is NOT listed (P-49): only whether it holds one and how
+    // long it is. The value of a filled form field is the caller's data, and a
+    // card/PIN number would become a value in a log — value_len=0 is a measured
+    // empty field, and no field at all is a field not measured.
     if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && type !== 'password') {
-      if (el.value) item.value = String(el.value).slice(0, 200);
+      const v = el.value == null ? '' : String(el.value);
+      item.valueLen = v.length;
+      if (v) item.value = v.slice(0, 200);
     }
-    if (el.tagName === 'SELECT' && el.value) item.value = String(el.value).slice(0, 200);
+    if (el.tagName === 'SELECT') {
+      const v = el.value == null ? '' : String(el.value);
+      item.valueLen = v.length;
+      if (v) item.value = v.slice(0, 200);
+    }
     if ('checked' in el && (type === 'checkbox' || type === 'radio')) item.checked = Boolean(el.checked);
     if (el.disabled) item.disabled = true;
     out.push(item);
   }
-  return { url: location.href, title: document.title, elements: out, truncated };
+  // The cap this listing stopped at (P-46, 2026-11-30). The shell prints it as
+  // refs_cap= only when truncated is set; carrying it here keeps the number in
+  // one place (MAX_SNAPSHOT_ELEMENTS above) instead of a second copy in run.sh.
+  return { url: location.href, title: document.title, elements: out, truncated,
+    cap: ${MAX_SNAPSHOT_ELEMENTS} };
 })()`;
 
 function buildRectScript(ref) {
@@ -1186,6 +1206,33 @@ class PUPage {
   async dialogState() {
     const s = sessions.get(this.sessionId);
     return { seq: Number((s && s.dialogSeq) || 0), last: (s && s.lastDialog) || null };
+  }
+  // docState(): which document the tab is showing, as Chrome sees it (P-40,
+  // 2026-11-30). A real navigation replaces the loaderId; a page that never
+  // moved keeps it. `run.sh check` reads this before and after its press, so the
+  // verdict's `nav=1` is a document that actually changed — a checkbox handler
+  // that submits is visible without guessing from the URL (a same-document
+  // pushState keeps the loaderId and does not count as a new document).
+  async docState() {
+    try {
+      const ft = await this.cdp('Page.getFrameTree');
+      const f = ft && ft.frameTree && ft.frameTree.frame;
+      // unreachableUrl: Chrome committed its OWN error page for this frame and
+      // kept the address that failed here. The document then is not the site's.
+      return { url: (f && f.url) || '', loaderId: (f && f.loaderId) || null,
+        unreachableUrl: (f && f.unreachableUrl) || null, browserNow: Date.now() };
+    } catch { return { url: '', loaderId: null, browserNow: Date.now() }; }
+  }
+  // checkFacts(target) — what a checkbox/radio IS and what it holds now (P-40).
+  // Facts only: is it checkable, checked, indeterminate, disabled, still in the
+  // layout. The decision (click or not, and which refusals) is check-plan.mjs's,
+  // and the press itself is this daemon's existing click() — so the hit test and
+  // the ref rule are the same ones every other press uses.
+  async checkFacts(target) {
+    const r = parseRef(target);
+    const facts = await this.evaluate(checkFactsScript(r));
+    if (!facts) throw new Error('element_not_found: ' + refLabel(target) + ' is not on the page - take a fresh elements()');
+    return facts;
   }
   // --- Async event signals (2026-11-27) ---
   // drainEvents(): curated async signals since THIS page's last drain,

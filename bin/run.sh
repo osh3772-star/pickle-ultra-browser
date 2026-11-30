@@ -14,16 +14,27 @@ usage() {
   cat <<'USAGE'
 run.sh <cmd>
   open <url>                  페이지 열기: 접근성 스냅샷 + %%MARK%%(ref·selector) + 판정 줄
+                              %%REFS%% refs=<n> [truncated=1 refs_cap=300] — 목록이 상한에서 잘렸으면 말한다
+                              %%MARK%% 줄은 잰 사실을 싣는다: tag= [href=] text="…" [type=] [value_len=] [checked=] [disabled=]
+                              이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
   read <url>                  본문 읽기: 텍스트 + 판정 줄
   open|read ... --compact     스냅샷 접기: 자식 텍스트 하나를 부모 줄로 (`role: text`)
   open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
   click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
   type <url> <ref|css> <txt>  일반 텍스트 입력 (p.type, 비밀번호 필드는 거부)
+                              value="…"(80단위) 뒤에 value_len= [value_cut=1] [typed_len=] [value_short=1]
+  check <url> <ref|css> [--off] [--wait-ms N]   체크박스/라디오를 원하는 상태로 맞춘다 (기본 on)
+                              지금 상태를 먼저 읽고, 다를 때만 한 번 누르고, 다시 읽어 말한다
+                              판정 줄: check=<on|off|mixed> want= changed= clicks= was= kind= [nav=1]
+                              라디오를 끄는 것은 거부(radio_cannot_uncheck) — 라디오는 형제를 골라야 풀린다
   scroll <url> [n]            n회 스크롤(기본 5), 지연 로딩 본문 확보
+                              판정 줄이 실제로 움직인 것을 말한다: scrolls= moved= y= doc_h= vp_h=
+                              [at_end=1](문서 끝) [fits=1](이 창에 스크롤할 것이 없음)
   shot <url> <out.png>        뷰포트 PNG 저장, 경로·바이트 수
   pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape] [--no-background] [--margin mm] [--scale n]
                               페이지를 PDF로 인쇄 (Page.printToPDF), 경로·바이트·쪽수
-  extract <url> <css>         매칭 요소 [i, ref, sel, text, href] JSON 한 줄 (최대 200)
+  extract <url> <css> [--limit N]   매칭 요소 [i, ref, sel, text, href] JSON (기본 200, 최대 2000)
+                              판정 줄에 extract=<n> total=<전체> — 잘렸으면 truncated=1 limit=<n>, 값이 잘린 행은 cut=<n>
   batch <steps.txt>           원본 batch 드라이버(단계별 %%BATCH-STEP%%, 끝에 %%BATCH%%)
   batch-urls <url-file>       URL 목록 → steps.txt 생성 후 batch (URL마다 판정 줄)
   -f <script.js>              임의 JS (p.elements/click/type/press/snapshot/drainEvents)
@@ -169,6 +180,20 @@ except Exception: d={}
 v=d.get(sys.argv[2],"")
 print("" if v is None else v)' "$1" "$2"; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+# What the page held after `type`, and how much of it we printed (P-48,
+# 2026-11-30). The page measured it (bin/value-facts.mjs); this only prints, so a
+# value longer than 80 units, or a page that clamped it, says so.
+type_value_fields() { # $1 = META file
+  local len cut typed short out=""
+  [ -f "${1:-}" ] || { printf "%s" ""; return 0; }
+  len=$(jget "$1" valueLen); cut=$(jget "$1" valueCut)
+  typed=$(jget "$1" typedLen); short=$(jget "$1" valueShort)
+  [ -n "$len" ] && out="$out value_len=$len"
+  [ -n "$cut" ] && out="$out value_cut=1"
+  [ -n "$typed" ] && out="$out typed_len=$typed"
+  [ -n "$short" ] && out="$out value_short=1"
+  printf "%s" "$out"
+}
 
 run_client() {
   # $2 is the resend class: readonly (default) or mutating. A read may be sent
@@ -400,10 +425,23 @@ $CSSPATHFN
       document.querySelectorAll('[data-pu-id]').forEach(e => { o[e.getAttribute('data-pu-id')] = __cssp(e); });
       return o;
     });
+    // The listing's own count, and whether it stopped at the cap (P-46,
+    // 2026-11-30): the fields are bin/refs-line.mjs (one rule, and the cases run
+    // it). A listing that was CUT says so (`truncated=1 refs_cap=300`), because
+    // `refs=300` otherwise reads as "this page has 300 elements".
+    const __rl = await import($(jstr "file://$HERE/refs-line.mjs"));
+    console.log('%%REFS%% ' + __rl.refsFields(__el));
+    // P-49 (2026-11-30): the name's width and the facts measured about the same
+    // element are bin/mark-line.mjs (one rule, and the cases run it). A name that
+    // was cut says `text_len=… text_cut=1`, and `type=`/`value_len=`/`checked=`/
+    // `disabled=` come from the listing instead of being measured and dropped.
+    // A field's VALUE is never printed — only whether it holds one and how long.
+    const __ml = await import($(jstr "file://$HERE/mark-line.mjs"));
     for (const it of (__el.elements || [])) {
-      const t = String(it.text || it.label || it.placeholder || it.value || '').replace(/\\s+/g, ' ').slice(0, 60);
-      console.log('%%MARK%% ref=' + it.id + ' sel=' + (__paths[it.id] || '') + ' tag=' + it.kind + (it.href ? ' href=' + it.href : '') + ' text="' + t + '"');
+      const __prefix = '%%MARK%% ref=' + it.id + ' sel=' + (__paths[it.id] || '') + ' tag=' + it.kind + (it.href ? ' href=' + it.href : '');
+      console.log(__ml.markLine(it, __prefix));
     }
+    if ((__el.elements || []).length) { const __mn = __ml.markNote(__el.elements); if (__mn) console.error(__mn); }
   } catch (e) { console.warn('marks failed: ' + e.message); }
 JSEOF
 )
@@ -514,14 +552,23 @@ except Exception: print("")')
   fi
   cat "$OUT"
   printf '\n'
+  # The listing's own count, and whether it stopped at the cap (P-46). A list
+  # that was cut is said on the verdict line and on stderr: the snapshot body is
+  # the caller's data path and nobody reads it for metadata.
+  REFSLINE=$(grep -m1 '^%%REFS%%' "$RAW" 2>/dev/null | sed 's/^%%REFS%% //' || true)
+  case "$REFSLINE" in
+    *truncated=1*)
+      REFSNOTE=$(node "$HERE/refs-line.mjs" --note "$REFSLINE" 2>/dev/null || true)
+      [ -n "$REFSNOTE" ] && echo "run.sh: $REFSNOTE" >&2 ;;
+  esac
   RLANDED=$(landed_fields "$URL" "${FINALURL:-}" 0)
-  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED"
+  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED${REFSLINE:+ $REFSLINE}"
   exit 0
 fi
 
 # ---------------------------------------------------------------- actions
 case "${1:-}" in
-  click|type|scroll|shot|extract)
+  click|type|scroll|shot|extract|check)
     ACT=$1; shift
     URL=${1:?usage: run.sh $ACT <url> ...}; shift
     arm_idle
@@ -563,8 +610,12 @@ JSEOF
         REF=${1:?usage: run.sh type <url> <ref|css-selector> <text>}
         TEXT=${2:?usage: run.sh type <url> <ref|css-selector> <text>}
         REFJSON=$(jstr "$REF"); TEXTJSON=$(jstr "$TEXT")
+        # What the page holds after typing, and how much of it we print: one rule
+        # for the readback (P-48). The page measures; the shell only prints.
+        VALUEJS=$(node "$HERE/value-facts.mjs" --js 2>/dev/null || true)
         ACTIONJS=$(cat <<JSEOF
   Object.assign(__EXTRA__, { target: ${REFJSON} });
+  ${VALUEJS}
   await p.elements().catch(() => ({}));
   const __f = await p.evaluate((t) => {
     const e = /^e\\d+$/.test(t) ? document.querySelector('[data-pu-id="' + t + '"]') : document.querySelector(t);
@@ -577,11 +628,74 @@ JSEOF
   else {
     await p.type(/^e\\d+$/.test(${REFJSON}) ? ${REFJSON} : { selector: ${REFJSON} }, ${TEXTJSON}, { clear: true });
     await new Promise(r => setTimeout(r, 300));
-    __EXTRA__.value = await p.evaluate((t) => {
-      const e = /^e\\d+$/.test(t) ? document.querySelector('[data-pu-id="' + t + '"]') : document.querySelector(t);
-      return e && 'value' in e ? String(e.value).slice(0, 80) : null;
+    const __v = await p.evaluate((t) => {
+      const e = /^e\\d+$/.test(t) ? document.querySelector('[data-pu-id=\"' + t + '\"]') : document.querySelector(t);
+      return e && 'value' in e ? String(e.value) : null;
     }, ${REFJSON});
+    // Printed up to 80 units; the line says when it was cut or when the page
+    // kept less than we sent (maxlength) — P-48.
+    __puSetValue(__v, ${TEXTJSON}, __EXTRA__);
   }
+JSEOF
+        )
+        ;;
+      check)
+        TARGET=${1:?usage: run.sh check <url> <ref|css-selector> [--off] [--wait-ms N]}
+        shift
+        # The wanted state and the re-read window are read here, before any
+        # browser work: a typo in a flag must not mean two things in two places.
+        WANT=on; CKWAIT=400
+        while [ $# -gt 0 ]; do
+          case "${1:-}" in
+            --off) WANT=off; shift ;;
+            --on) WANT=on; shift ;;
+            --wait-ms) [ $# -ge 2 ] || { echo "run.sh: check: --wait-ms 에 숫자가 필요하다" >&2; exit 2; }; CKWAIT=${2:-}; shift 2 ;;
+            --wait-ms=*) CKWAIT=${1#--wait-ms=}; shift ;;
+            *) echo "run.sh: check: 알 수 없는 옵션 $1" >&2; exit 2 ;;
+          esac
+        done
+        case "${CKWAIT:-}" in ''|*[!0-9]*) echo "run.sh: check: --wait-ms 는 정수여야 한다" >&2; exit 2 ;; esac
+        TARGETJSON=$(jstr "$TARGET"); WANTJSON=$(jstr "$WANT")
+        CKJS=$(jstr "file://$HERE/check-plan.mjs")
+        ACTIONJS=$(cat <<JSEOF
+  // P-40 (2026-11-30): read the state, press only if it differs, read again, and
+  // report what the page HOLDS. The rule (which refusals, when nothing to do) is
+  // bin/check-plan.mjs; the press is the daemon's existing click(), so the hit
+  // test and the ref rule are every other press's.
+  Object.assign(__EXTRA__, { target: ${TARGETJSON}, want: ${WANTJSON} });
+  const __cm = await import(${CKJS});
+  const __ds0 = await p.docState().catch(() => null);
+  await p.elements().catch(() => ({}));   // data-pu-id 부여 (ref 문자열이면 그대로 쓴다)
+  const __f0 = await p.checkFacts(${TARGETJSON});
+  const __plan = __cm.checkPlan(__f0, ${WANTJSON});
+  __EXTRA__.ckKind = String(__plan.kind || '');
+  __EXTRA__.ckWas = String(__plan.was || '');
+  let __clicks = 0;
+  let __f = __f0;
+  if (!__plan.ok) {
+    __EXTRA__.ckRefused = String(__plan.reason || 'refused');
+  } else {
+    if (__plan.action === 'click') {
+      await p.click(/^e\\d+$/.test(${TARGETJSON}) ? ${TARGETJSON} : { selector: ${TARGETJSON} });
+      __clicks = 1;
+    }
+    // The press may be answered by the page's own handler (a checkbox that
+    // submits, an aria switch that re-renders): ask the page again, within the
+    // window the caller gave, and let the answer — not the intent — decide.
+    let __v = __cm.checkVerify(__f0, ${WANTJSON});
+    const __dl = Date.now() + ${CKWAIT};
+    while (__clicks === 1 && !__v.ok && Date.now() < __dl) {
+      await new Promise(r => setTimeout(r, 50));
+      let __f2 = null;
+      try { __f2 = await p.checkFacts(${TARGETJSON}); } catch (e) { __f2 = null; }
+      if (!__f2 || !__f2.found) { __v = { ok: 0, reason: 'verify_gone', state: 'gone' }; break; }
+      __f = __f2; __v = __cm.checkVerify(__f, ${WANTJSON});
+    }
+    if (__clicks === 1 && !__v.ok) __EXTRA__.ckRefused = String(__v.reason || 'not_changed');
+  }
+  __EXTRA__.ckLine = __cm.checkLine(__cm.checkFields(__plan, __f, __clicks));
+  const __ds1 = await p.docState().catch(() => null);
+  if (__ds0 && __ds1 && __ds0.loaderId && __ds1.loaderId && __ds0.loaderId !== __ds1.loaderId) __EXTRA__.nav = 1;
 JSEOF
         )
         ;;
@@ -589,13 +703,23 @@ JSEOF
         N=${1:-5}
         case "$N" in ''|*[!0-9]*) N=5 ;; esac
         ACTIONJS=$(cat <<JSEOF
-  Object.assign(__EXTRA__, { scrolls: ${N} });
+  // Every step is measured where it happens (P-47, 2026-11-30): a scroll that
+  // did not move the window used to answer like one that did, and the usual
+  // reason to scroll (lazy content) then read as "nothing more came".
+  Object.assign(__EXTRA__, { scrolls: ${N}, scrollSteps: [] });
   for (let i = 0; i < ${N}; i++) {
+    const __y0 = await p.evaluate(() => Math.round(window.scrollY));
     await p.evaluate(() => window.scrollBy(0, window.innerHeight));
     await new Promise(r => setTimeout(r, 450));
+    const __y1 = await p.evaluate(() => Math.round(window.scrollY));
+    __EXTRA__.scrollSteps.push([__y0, __y1]);
   }
   await new Promise(r => setTimeout(r, 600));
+  // Where it stopped and how much room there was; scroll-facts.mjs turns these
+  // into the verdict fields and the sentence (one author for both).
   __EXTRA__.scrollY = await p.evaluate(() => Math.round(window.scrollY));
+  __EXTRA__.docH = await p.evaluate(() => Math.round(document.documentElement.scrollHeight));
+  __EXTRA__.innerH = await p.evaluate(() => Math.round(window.innerHeight));
 JSEOF
         )
         ;;
@@ -614,28 +738,45 @@ JSEOF
         )
         ;;
       extract)
-        SEL=${1:?usage: run.sh extract <url> <css-selector>}
+        SEL=${1:?usage: run.sh extract <url> <css-selector> [--limit N]}
+        shift
+        # --limit (P-45): the row cap is read by the module before any browser
+        # work, so a typo cannot mean two things in two places. Anything else
+        # after the selector is refused rather than silently ignored.
+        XLIM=200
+        while [ $# -gt 0 ]; do
+          case "${1:-}" in
+            --limit)
+              [ $# -ge 2 ] || { echo "run.sh: extract: --limit 에 숫자가 필요하다" >&2; exit 2; }
+              XLIMOUT=$(node "$HERE/extract-facts.mjs" --limit "$2" 2>&1) || { echo "$XLIMOUT" >&2; exit 2; }
+              XLIM=$XLIMOUT; shift 2 ;;
+            --limit=*)
+              XLIMOUT=$(node "$HERE/extract-facts.mjs" --limit "${1#--limit=}" 2>&1) || { echo "$XLIMOUT" >&2; exit 2; }
+              XLIM=$XLIMOUT; shift ;;
+            *) echo "run.sh: extract: 알 수 없는 옵션 $1" >&2; exit 2 ;;
+          esac
+        done
         SELJSON=$(jstr "$SEL"); ITEMJSON=$(jstr "$ITEMS")
+        EXFACTSJS=$(jstr "file://$HERE/extract-facts.mjs")
         ACTIONJS=$(cat <<JSEOF
   Object.assign(__EXTRA__, { selector: ${SELJSON} });
   await p.elements().catch(() => ({}));   // data-pu-id 부여 → ref 표식
-  const __it = await p.evaluate((s) => {
-$CSSPATHFN
-    const out = [];
-    for (const el of document.querySelectorAll(s)) {
-      if (out.length >= 200) break;
-      const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 200);
-      const o = { i: out.length + 1, ref: el.getAttribute('data-pu-id') || null, sel: __cssp(el), text: t };
-      if (el.href) o.href = String(el.href).slice(0, 500);
-      if (el.getAttribute && el.getAttribute('src')) o.src = el.getAttribute('src').slice(0, 500);
-      out.push(o);
-    }
-    return out;
-  }, ${SELJSON});
-  __EXTRA__.count = __it.length;
   {
-    const __fs3 = await import('node:fs');
-    __fs3.writeFileSync(${ITEMJSON}, JSON.stringify(__it));
+  // P-45 (2026-11-30): the row cap, the item shape and the "how much was left
+  // out" rule are bin/extract-facts.mjs — the same code the browser-free cases
+  // run. This tree has one document path (top document); the ref a row carries
+  // is the data-pu-id elements() just wrote, i.e. the same string 'open' prints.
+  const __ex = await import(${EXFACTSJS});
+  const __lim = ${XLIM};
+  const __raw = await p.evaluate(__ex.buildCollector({ selector: ${SELJSON}, limit: __lim, list: 'page', refAttr: 'data-pu-id' }))
+    .catch((e) => ({ __error: String((e && e.message) || e) }));
+  if (__raw && __raw.__error) throw new Error('extract_page_failed: ' + String(__raw.__error).slice(0, 160));
+  const __f = __ex.facts(__raw, { limit: __lim });
+  __EXTRA__.count = __f.extracted;
+  __EXTRA__.exFields = __ex.fields(__f);
+  __EXTRA__.exNote = __ex.notes(__f).join(' / ');
+  const __fs3 = await import('node:fs');
+  __fs3.writeFileSync(${ITEMJSON}, JSON.stringify(__f.items));
   }
 JSEOF
         )
@@ -718,20 +859,64 @@ EOF
       result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURL"
       exit 1
     fi
+    # check: a refusal or a press that did not land the state is a failure that
+    # NAMES its reason (P-40). The fields ride on the verdict line because they
+    # are what the caller asked for; the sentence for a human goes to stderr.
+    CKLN=''
+    if [ "$ACT" = check ]; then
+      CKREF=$(jget "$META" ckRefused)
+      CKLN=$(jget "$META" ckLine)
+      CKNAV=$(jget "$META" nav)
+      [ -n "$CKNAV" ] && CKLN="$CKLN nav=$CKNAV"
+      if [ -n "$CKREF" ]; then
+        case "$CKREF" in
+          element_not_found|verify_gone) CKCODE=F-SELECTOR ;;
+          *) CKCODE=F-CHECK ;;
+        esac
+        echo "run.sh: check — $CKREF: 페이지가 요청한 상태를 쥐고 있지 않다 ($CKREF, kind=$(jget "$META" ckKind) was=$(jget "$META" ckWas))" >&2
+        result_line "$ACT" fail "$CKCODE" "$NCHARS" none "url=$FINALURL $CKLN"
+        exit 1
+      fi
+    fi
+    # scroll says what it did to the window (P-47): fields on the verdict line,
+    # the reason a short walk happened on stderr — one module writes both.
+    SCF=""
+    if [ "$ACT" = scroll ]; then
+      SC2=$(node "$HERE/scroll-facts.mjs" --meta "$META" 2>/dev/null || true)
+      if [ -n "$SC2" ]; then
+        SCF=$(printf '%s\n' "$SC2" | sed -n 1p)
+        SCNOTE=$(printf '%s\n' "$SC2" | sed -n 2p)
+        [ -n "$SCNOTE" ] && echo "run.sh: $SCNOTE" >&2
+      fi
+    fi
     case "$ACT" in
-      extract) cat "$ITEMS"; printf '\n' ;;
-      type) echo "$FINALURL (chars=$NCHARS) value=\"$(jget "$META" value)\"" ;;
+      extract)
+        # extract says how much of the list it returned (P-45). The fields ride on
+        # the verdict line; the reason a list is short goes to stderr, because the
+        # JSON array is the caller's data path and nobody reads it for metadata.
+        EXF=$(jget "$META" exFields)
+        EXNOTE=$(jget "$META" exNote)
+        [ -n "$EXNOTE" ] && echo "run.sh: $EXNOTE" >&2
+        cat "$ITEMS"; printf '\n' ;;
+      type)
+        VNOTE=$(node "$HERE/value-facts.mjs" --meta "$META" 2>/dev/null || true)
+        [ -n "$VNOTE" ] && echo "run.sh: $VNOTE" >&2
+        echo "$FINALURL (chars=$NCHARS) value=\"$(jget "$META" value)\"$(type_value_fields "$META")" ;;
       shot)
         BYTES=$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0)' "$OUTPNG")
         if [ "${BYTES:-0}" -le 0 ]; then result_line "$ACT" fail F-EMPTY 0 none "url=$FINALURL path=$OUTPNG"; exit 1; fi
         echo "$OUTPNG ($BYTES bytes)" ;;
+      check)
+        # What the page holds, in one human line; the `key=value` fields are added
+        # to the verdict line below (CKLN).
+        echo "$FINALURL (chars=$NCHARS) $CKLN" ;;
       *) echo "$FINALURL ($NCHARS chars)" ;;
     esac
     ALANDED=$(landed_fields "$URL" "$FINALURL" 0)
     DIALOGF=$(jget "$META" dialog)
     DLS=""
     [ -n "$DIALOGF" ] && DLS=" dialog=$DIALOGF dialog_action=dismiss dialog_n=$(jget "$META" dialogN)"
-    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURL$ALANDED$DLS"
+    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURL$ALANDED$DLS${EXF:+ $EXF}${SCF:+ $SCF}${CKLN:+ $CKLN}"
     exit 0 ;;
 esac
 
