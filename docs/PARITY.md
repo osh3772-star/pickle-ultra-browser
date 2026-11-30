@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -72,6 +72,55 @@ for the suite's total.
 | `bin/selftest.sh` | 23 PASS / 0 FAIL (L0→L1 chain fixtures) |
 | `tests/run-tests.sh` | 20 suites, 0 FAIL — detect 28, routecache 9, chain 15, bootstrap 11, guard 11 (+1 SKIP: `sandbox-auto` could not launch Chromium under the 256-thread cap, which the suite itself calls a host limit), leak 3, features 17, selftest 23, doctor 15, intake-file 8, sheetdrop 35, detectfail 9, vaultlogin 36, planguard 7, startup 11, doctorprobe 22, snapfold 15, resend 18, axhash 27, pdf 9 (+1 SKIP: `pdfinfo` absent) |
 | `intake` suite | **not completed here**: it creates two real Google spreadsheets and permanently deletes them, and the runtime's shell cap (300s) is shorter than its runtime; the interrupted run left one sheet, which was trashed. The delete rule itself is covered by `sheetdrop` (fake `gog`). |
+
+## 14차·15차 drop (2026-11-30): seven items — six fixes and the `check` command
+
+Their 15차 patch is 2.9 MB over 220 files and 189 of those files are
+byte-identical to 14차 (the fork's own machinery this tree never took). The pure
+15차 delta was four items, all of them **measured as the same defect here**, and
+14차's port had already selected three more. Seven items were ported into
+`f69a607`; the patch is `1,965+/43−` over 19 files.
+
+| id | feature | where | how it was verified (2026-11-30) |
+|---|---|---|---|
+| A1 P-43 | doctor's vault permission verdict: a **stricter** mode (0400) was called a critical failure with `chmod 600` as the fix; 0500 dirs, 0750 and 0640 were not told apart | `bin/vault-perms.sh` (new), `bin/doctor.sh` | `tests/test-doctor-perms.sh` 51 PASS (0400 PASS, 0440 critical, 0500 dir FAIL, 0640 data WARN, fix text says "400 also accepted"); before the port: 11 PASS / 40 FAIL |
+| A2 P-45 | `extract` stopped at 200 rows **silently** — `count=200` with no total | `bin/extract-facts.mjs` (new, +`refAttr` for this tree's `data-pu-id` refs), `bin/run.sh` `extract` block, `--limit` | `tests/extract-port-cases.mjs` 17 PASS; live: `--limit 3` → `extract=3 total=320 truncated=1 limit=3` + "317건이 빠졌다", default → `extract=200 total=320`, `--limit 5000`/`abc` → exit 2 |
+| P-46 | the element listing cut at 300 said nothing (this tree had no `%%REFS%%` line at all) | `bin/refs-line.mjs` (new; their `ref_gen`/`prev_gen` **not** ported — this tree has no ref-generation registry and a `0` would claim one), `bin/cdp-daemon.mjs` (`cap:` in the snapshot), `bin/run.sh` (`%%REFS%%` line, verdict fields, stderr sentence) | `tests/refs-cap-port-cases.mjs` 14 PASS; live: 320 controls → `%%REFS%% refs=300 truncated=1 refs_cap=300` + 300 `%%MARK%%` lines + stderr; a page under the cap → `refs=4` with 4 MARK lines and no truncation field |
+| P-47 | `scroll` measured `scrollY` and **printed it nowhere**: a walk that moved and one that did not gave the same answer | `bin/scroll-facts.mjs` (new, upstream verbatim), `bin/run.sh` `scroll` block (per-step `[y0,y1]`, `docH`/`innerH`) | `tests/scroll-cases.mjs` 19 PASS (upstream file, unmodified); live: `/tall` 3 → `scrolls=3 moved=3 y=1461 doc_h=2118 vp_h=657 at_end=1`, a short document → `moved=0 fits=1` + stderr sentence |
+| P-48 | `type` cut its `value=` print at 80 units and could not tell that cut from a page-side `maxlength` clamp | `bin/value-facts.mjs` (new, upstream verbatim), `bin/run.sh` `type` block (`__puSetValue`, `value_len`/`value_cut`/`typed_len`/`value_short`) | `tests/value-cases.mjs` 39 + `tests/type-value-port-cases.mjs` 21 PASS; live: `maxlength=5` on 10 typed → `value="abcde" value_len=5 typed_len=10 value_short=1`, 120 typed → 80 units printed + `value_len=120 value_cut=1`, `"a"+😀×41` (83 units) → **79 whole units**, no split surrogate |
+| P-49 | `%%MARK%%` cut names at 60 characters and **dropped** the `type`/`checked`/`disabled`/value-presence the daemon had already measured | `bin/mark-line.mjs` (new, upstream verbatim), `bin/cdp-daemon.mjs` (`textLen`/`labelLen`/`placeholderLen`/`valueLen`, select included), `bin/run.sh` (one line per element) | `tests/mark-line-cases.mjs` 17 PASS (+upstream `mark-cases.mjs` 23/1, the one failure being their ref fingerprint); live on the settings fixture: `text_len=113 text_cut=1`, `type=email value_len=14`, empty field `value_len=0`, `checked=1`/`checked=0`, `disabled=1`, select `value_len=2`, and a password line that carries `type=password` and **no** `value_len` (its marker string appears nowhere in the output) |
+| A3 P-40 | no way to put a checkbox in a state: `click` always toggles, so a retry flips a correct box wrong | `bin/check-plan.mjs` (new; ref lookup adapted to `data-pu-id`), `bin/cdp-daemon.mjs` (`checkFacts()`, `docState()`), `bin/run.sh` `check <url> <ref|css> [--off] [--wait-ms N]` | `tests/check-cases.mjs` 67 PASS + `tests/test-check.sh` 21 PASS (offline 9, live 12): off→on one press, already-on `clicks=0`, repeat is a no-op, `--off` unchecks, radio select, radio `--off` refused with `clicks=0`, disabled/hidden/not-checkable named refusals, aria switch driven through the page, `pushState` not reported as `nav=1` |
+
+Sizes: 739 lines of new `bin/` modules, `run.sh` +126/−28, `cdp-daemon.mjs` +24/−7,
+`doctor.sh` +30/−6, `README` +15, tests 1,034 lines / 178 assertions in
+`tests/test-port-cases.sh`, plus the two suites added for `check` and for the live
+half. `dist/cdp-daemon.mjs` rebuilt with the tree's own esbuild cache
+(`/workspace/.cache/pu-esbuild`, 0.25.0 → the other six bundles came out
+**byte-identical**; a newer esbuild rewrites the `__esm` helper in
+`dist/vault-intake.mjs`, which is why the canonical cache is used).
+
+Deviations from upstream, all deliberate: `ref_gen`/`prev_gen` are not printed
+(no generation registry here — a measured `0` would be a claim), `extract-facts`
+takes a `refAttr` option (this tree's ref is the `data-pu-id` attribute; without
+it every row's `ref` would be null), and `check-plan`'s ref lookup uses that same
+attribute instead of their `window.__puRefs` array. The `plan-replay` boundary is
+unchanged: its three ops are still READ_ONLY only, so `check` — which presses —
+cannot enter a plan.
+
+One defect in the ported patch itself was found and fixed here: a backtick in the
+`extract` block's comment (`` `open` ``) was expanded by the unquoted heredoc and
+ran `open` as a command, putting `line 782: open: command not found` on stderr of
+every `extract` call.
+
+### 14차·15차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| `skills/agent-vault/SKILL{,.ko}.md` (+308 lines) | This tree has no `skills/` directory; that is their skill-distribution format for the vault's trust model. |
+| their `bin/build-dist.mjs` and README command examples (`state`, `upload`, `select`, `shot --full`, …) | They document commands this tree does not have. |
+| `P-50` click stability, `commit_missing` branch, `shot --full` tile capture | 15차 carries design notes only, no code (16차). |
+| `P-25` R0 routing (plan A) | Still waiting on the user's decision. |
+| their four live suites (`test-refs-cap-live`, `test-scroll-facts-live`, `test-mark-line-live`, `test-value-facts-live`) | Not taken as files (they boot their fixtures and their runner), but their **subject** is covered here by `tests/test-port-live.sh` against this tree's own fixtures. |
 
 ## 13차 — deliberately not taken
 

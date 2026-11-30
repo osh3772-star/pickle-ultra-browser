@@ -137,6 +137,7 @@ in wall-clock time. This harness is built the other way round.
 | one message sent and its reply read in the same turn (a chat UI) | the host agent's built-in browser | no warm tab to reuse; start-up dominates, and the session is the user's |
 | something that must stay open or playing for 20–30 minutes | the host agent's built-in browser | the daemon ends with the shell call; a tab cannot outlive it |
 | one page, read once, maybe a click | either | `chain.sh` already picks the cheapest lane; for a single page the difference is small |
+| a checkbox or radio that must end in a known state (consent, opt-in, a form an earlier step already touched) | **this harness** (`check`) | it reads the state first and presses only when it differs, so a retry converges instead of toggling; `click` cannot know which |
 
 ## What this is not
 
@@ -184,6 +185,10 @@ bin/run.sh open --depth 3 https://example.com
 
 # a page as PDF (receipts, boarding passes, government forms)
 bin/run.sh pdf https://example.com receipt.pdf --paper a4
+
+# a checkbox in the state you want — pressed only if it is not there already
+bin/run.sh check https://example.com e7            # on (default)
+bin/run.sh check https://example.com '#offers' --off
 ```
 
 ### Snapshot size controls (`--compact`, `--depth N`)
@@ -212,6 +217,34 @@ writes a copy into its state `downloads/` dir). The file is checked by its magic
 bytes, not its size, and a URL that cannot be opened ends as `F-NET` with
 `pdf=0` and no file: printing Chrome's own error page as a valid PDF would be a
 file that exists, is well-formed, and says nothing about the page.
+
+### Check a box, don't toggle it (`check`)
+
+`bin/run.sh check <url> <ref|css-selector> [--off] [--wait-ms N]` puts a
+checkbox or radio in the state the caller wants and then **says what the page
+holds**: it reads the state first, presses only when it differs, and reads again
+within `--wait-ms` (default 400 ms). A command re-sent because its answer was
+lost therefore converges; a `click` on a box whose state is unknown either flips
+a correct box wrong or clicks twice and lands back where it started — the shape
+where "agree to the terms" costs something.
+
+The verdict line carries `check=<on|off|mixed> want= changed=<0|1> clicks=<n>
+was= kind= native= aria= mixed=` and `nav=1` when the press loaded a new document
+(a same-document `pushState` does not count). A caller that must not press —
+the box already there, a radio, a disabled or hidden control — is told so:
+`clicks=0` is the proof, and a refusal ends the command with a name instead:
+
+| refusal | when |
+|---|---|
+| `radio_cannot_uncheck` | `--off` on a radio: only selecting a sibling clears it, and the refusal happens **before** any press |
+| `not_checkable` | the target is not a checkbox/radio (`input[type=…]`, `select`, a `div` with no `role` from the checkable list) |
+| `check_disabled`, `check_hidden` | the control (or the box it was labelled through) is disabled, or has no layout box / `visibility:hidden` |
+| `verify_gone` | the element left the document between the read and the re-read |
+
+The rule lives in `bin/check-plan.mjs` (which elements count as checkable, what
+`mixed` means, which refusals win) so `tests/check-cases.mjs` runs it with no
+browser; the press itself is the daemon's ordinary `click()` (same hit test, same
+ref rule). A `<label for>` or a wrapping `<label>` is followed to its control.
 
 ### Prebuilt bundles (`dist/`)
 
@@ -252,6 +285,7 @@ that died is cleared before launch when its owner is gone — else every launch 
 | `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault-login` (exit 5) when the vault holds a credential for the host |
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
 | `F-SELECTOR` | the ref or CSS selector matched nothing | `none` |
+| `F-CHECK` | `check` could not leave the page in the requested state (`radio_cannot_uncheck`, `not_checkable`, `check_disabled`, `check_hidden`, `not_changed`) — the reason is on stderr and `clicks=` says whether anything was pressed | `none` (read the page, or hand the flow over) |
 | `F-DETECT` | the verdict engine failed (crash, empty or invalid JSON, unknown code) | `none` (report it; the page was not judged) |
 
 Two fields can ride on a line instead of a code: `outcome_unknown=1` means the
@@ -412,6 +446,21 @@ Install configuration (sheet id, agent name) lives in
 
 ## Limits
 
+- **Every list says when it was cut.** `open`'s element listing stops at
+  `MAX_SNAPSHOT_ELEMENTS` (300) and the `%%REFS%%` line then says
+  `refs=300 truncated=1 refs_cap=300` (plus a sentence on stderr) — `refs=` is the
+  size of the list, not of the page. `extract` returns 200 rows by default
+  (`--limit` up to 2000) and the verdict line carries `extract= total=` with
+  `truncated=1 limit=` when rows were left out, `cut=` when a row's text (200
+  chars) or href/src (500) was trimmed. Before 2026-11-30 both stopped silently.
+- **`type` says what the page kept.** `value="…"` prints up to 80 UTF-16 units —
+  the unit `maxlength` counts — and the line adds `value_len=` (true length),
+  `value_cut=1` when the print was cut, `typed_len=` and `value_short=1` when the
+  page kept less than was sent. A cut never ends inside a surrogate pair.
+- **`scroll` reports the walk, not a promise.** `scrolls= moved= y= doc_h= vp_h=`
+  with `at_end=1` / `fits=1`; `moved < scrolls` on stderr means those steps did
+  nothing. A page that scrolls an inner container does not move the window, and
+  the note says so instead of claiming the page ends there.
 - Datacenter egress: Cloudflare Managed Challenge and many bot walls cannot be passed.
   Reported honestly as `F-BOT`/`F-IP`.
 - **Chromium sandbox**: the flag follows the host. `PU_CHROME_SANDBOX=auto` (default) uses
@@ -444,7 +493,7 @@ Install configuration (sheet id, agent name) lives in
   재생·유지는 **내장 브라우저 직행**. ② 정기 감시·반복 조회(`plan-replay`), 다중 URL·대량 추출
   (`batch-urls`·`extract`), 볼트 자동 로그인, 정적 HTML(`L0`)은 **이 하네스 직행**. ③ 그 외 일반 공개
   읽기·단발 조회만 `L0 → L1 → 내장` 기본 체인.
-- **하는 일**: `read`/`open`/`click`/`type`/`scroll`/`shot`/`extract`/배치, 3레인(무브라우저 curl →
+- **하는 일**: `read`/`open`/`click`/`type`/`check`/`scroll`/`shot`/`extract`/배치, 3레인(무브라우저 curl →
   raw CDP) 라우팅, 차단(F-BOT/F-IP)·빈 페이지(F-EMPTY)·로그인벽(F-AUTH) 구분.
 - **하지 않는 일**: 로그인·결제·비밀번호 입력·사용자 인계·PDF. 그건 상위 에이전트의 브라우저와
   `browser_fill_secret` 몫이고, 이 하네스는 비밀번호 칸을 아예 채우지 않습니다.
