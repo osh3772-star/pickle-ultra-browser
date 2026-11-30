@@ -63,6 +63,15 @@ const ROUTES = {
   // (measured: 80-char body, real DOM, HTTP 200) — not an empty page.
   '/throttle':        { status: 200, file: 'throttle.html' },
   '/throttle-ko':     { status: 200, file: 'throttle-ko.html' },
+  // Live fixtures for the four listing/reading items of the 15차 port
+  // (P-46 cap, P-47 scroll, P-48 value, P-49 %%MARK%% facts): more controls
+  // than the listing keeps, a form whose fields the listing must describe, and
+  // a form whose value the page may clamp.
+  '/many-controls':   { status: 200, file: 'many-controls.html' },
+  '/mark-form':       { status: 200, file: 'mark-form.html' },
+  '/value-form':      { status: 200, file: 'value-form.html' },
+  // P-40: a page whose checkboxes/radios are the target of `check`.
+  '/check-form':      { status: 200, file: 'check-form.html' },
 };
 
 const server = createServer((req, res) => {

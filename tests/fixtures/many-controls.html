@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Many controls — more elements than the listing cap</title></head>
+<body>
+<h1>Many controls</h1>
+<p id="intro">This page builds 320 buttons at load: more than the element listing
+  keeps (MAX_SNAPSHOT_ELEMENTS, 300). The point of the fixture is the line, not
+  the buttons: an open must say <code>truncated=1 refs_cap=300</code> instead of
+  reporting 300 as if the page had 300.</p>
+<div id="box"></div>
+<script>
+  const box = document.getElementById('box');
+  for (let i = 0; i < 320; i++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = 'b' + i;
+    b.textContent = 'control ' + i;
+    b.addEventListener('click', () => { document.title = 'clicked ' + i; });
+    box.appendChild(b);
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>mark listing</title></head>
+<body>
+<h1>Mark listing</h1>
+<!-- P-49 live: an element the listing must describe, not just name. Each line
+     below exists so a real browser can prove one field of the %%MARK%% line:
+     a name longer than 60 characters, a filled field, an empty one, a password
+     (never measured, never printed), checked/unchecked/disabled controls, and a
+     select whose current option is known.
+
+     The password value is a marker the test greps for: if it ever appears in a
+     listing line, "a password is never printed" has broken. -->
+<nav><a href="/mark-form?tab=profile">Profile</a> <a href="/mark-form?tab=email">Email</a>
+<a href="/mark-form?tab=password">Password</a> <a href="/mark-form?tab=billing">Billing</a>
+<a href="/mark-form?tab=alerts">Alerts</a> <a href="/mark-form?tab=delete">Close account</a></nav>
+<p>These settings apply to the account you are signed in to. Changing your email
+address sends a confirmation link to the new address; the old address keeps
+receiving notifications until the change is confirmed, and saved searches, alerts
+and notification settings are kept when you renew.</p>
+<h2>Profile</h2>
+<p>Your display name is shown next to anything you save or share. It does not have
+to be your real name, and you can change it as often as you like. The nickname is
+optional: leave it empty and the display name is used everywhere instead. Profile
+photos are public when you share a list; everything else in this form stays on
+this account.</p>
+<h2>Email</h2>
+<p>We send one message per saved search when new results appear, and one monthly
+summary of what changed in the searches you follow. Transactional mail about
+renewals and receipts is always sent, because it is part of the service you paid
+for. If you forward this address elsewhere, confirmation links still arrive here
+first, so keep it reachable until the change is confirmed.</p>
+<h2>Password</h2>
+<p>A password field is on this page because the form is a settings form. This
+build never reads it, never fills it and never repeats its value back to you:
+the listing names the field and says nothing else about it. Use the password
+manager of your browser to change it; nothing on this page needs to see the old
+one.</p>
+<h2>Billing</h2>
+<p>The plan renews on the first of the month. Cancelling keeps the current period
+and turns off the renewal; nothing is refunded for the part of the month already
+used. Invoices are kept for seven years and can be downloaded from the billing
+tab, which is also where the payment method is changed. If a charge fails, the
+account keeps working for fourteen days while the card is retried.</p>
+<h2>Alerts</h2>
+<p>Alerts follow the searches you saved, not the pages you visited: a result that
+matched yesterday is not alerted again today. Daily digests arrive in the morning
+in the timezone set on this account, and an immediate alert is only sent when a
+search is marked as important. Turning alerts off here turns them off for this
+account on every device.</p>
+<form action="/mark-form" method="post">
+<button id="long">Renew your annual subscription and keep every saved search, alert and notification setting exactly as it is today</button>
+<label for="email">Email</label><input id="email" type="email" name="email" value="me@example.com">
+<label for="nick">Nickname</label><input id="nick" type="text" name="nick" value="">
+<label for="pw">Password</label><input id="pw" type="password" name="pw" value="SECRET-NEVER-PRINT">
+<label><input id="agree" type="checkbox" name="agree" checked> I agree</label>
+<label><input id="plain" type="checkbox" name="offers"> Send me offers</label>
+<button id="gone" disabled>Continue</button>
+<label for="country">Country</label>
+<select id="country" name="country"><option value="KR" selected>Korea</option><option value="JP">Japan</option><option value="US">United States</option></select>
+</form>
+</body></html>

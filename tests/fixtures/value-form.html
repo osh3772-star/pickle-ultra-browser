@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>value form</title></head>
+<body>
+<h1>Value form</h1>
+<!-- P-48 live: what `type` says about the value the page holds. Each field is
+     here so one field of the line can be seen in a browser:
+       #m  maxlength=5 — the page clamps, we must not call that our cut
+       #t  a big textarea — the value is longer than the 80 units we print
+       #k  Korean — counted in UTF-16 units, like maxlength
+       #e  astral characters — a cut at 80 units must not split a pair -->
+<form action="/value-form" method="post">
+<label for="m">Ticket code (maxlength 5)</label><input id="m" type="text" maxlength="5">
+<label for="t">Notes</label><textarea id="t" rows="4"></textarea>
+<label for="k">Name</label><input id="k" type="text">
+<label for="e">Emoji</label><input id="e" type="text">
+</form>
+</body></html>

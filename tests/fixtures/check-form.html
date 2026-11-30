@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>check form</title></head>
+<body>
+<h1>Check form</h1>
+<!-- P-40 live: the targets `check` has to get right without toggling a correct
+     box wrong. Each line exists for one answer of the command:
+       #terms   an unchecked native checkbox  (off → on: one press)
+       #agree   a checked native checkbox     (on → on: nothing pressed)
+       #plan-b  a radio, not selected         (on → on: one press)
+       #plan-p  a radio, selected             (--off refused before any press)
+       #dis     a disabled checkbox           (refused: check_disabled)
+       #hid     a checkbox with display:none  (refused: check_hidden)
+       #sw      a div[role=switch] aria-checked=false (on: one press, re-read)
+       #name    a text input                  (refused: not_checkable)
+       #pushed  a checkbox whose change does history.pushState: a same-document
+                move keeps the loaderId, so the line must NOT say nav=1 -->
+<p id="status">ready</p>
+<!-- Counters the live test reads back: a command that must not press (already in
+     the wanted state, or a refusal) has to leave these alone. -->
+<p id="counts">terms_clicks=0 pro_clicks=0 sw_clicks=0</p>
+<form action="/check-form" method="post">
+<label><input id="terms" type="checkbox" name="terms"> I accept the terms</label>
+<label><input id="agree" type="checkbox" name="agree" checked> Send me offers</label>
+<fieldset>
+  <legend>Plan</legend>
+  <label><input id="plan-b" type="radio" name="plan" value="basic"> Basic</label>
+  <label><input id="plan-p" type="radio" name="plan" value="pro" checked> Pro</label>
+</fieldset>
+<label><input id="dis" type="checkbox" name="dis" disabled> Disabled choice</label>
+<label><input id="hid" type="checkbox" name="hid" style="display:none"> Hidden choice</label>
+<label><input id="name" type="text" name="name" value=""></label>
+<label><input id="pushed" type="checkbox" name="pushed"> Same-document move</label>
+</form>
+<div id="sw" role="switch" aria-checked="false" tabindex="0" style="display:inline-block;padding:6px 10px;border:1px solid #444;cursor:pointer">Notifications</div>
+<script>
+  document.getElementById('terms').addEventListener('change', (e) => {
+    const c = Number((/terms_clicks=(\d+)/.exec(document.getElementById('counts').textContent) || [])[1] || 0);
+    document.getElementById('counts').textContent = document.getElementById('counts').textContent.replace(/terms_clicks=\d+/, 'terms_clicks=' + (c + 1));
+    document.getElementById('status').textContent = 'terms=' + (e.target.checked ? 'on' : 'off');
+  });
+  document.getElementById('plan-p').addEventListener('change', () => {
+    const c = Number((/pro_clicks=(\d+)/.exec(document.getElementById('counts').textContent) || [])[1] || 0);
+    document.getElementById('counts').textContent = document.getElementById('counts').textContent.replace(/pro_clicks=\d+/, 'pro_clicks=' + (c + 1));
+  });
+  document.getElementById('pushed').addEventListener('change', (e) => {
+    history.pushState({ pushed: e.target.checked }, '', '?pushed=' + (e.target.checked ? '1' : '0'));
+    document.getElementById('status').textContent = 'pushed=' + (e.target.checked ? 'on' : 'off');
+  });
+  // An aria switch is not a native box: the page itself owns the attribute, so a
+  // click must flip it the way a real switch does.
+  document.getElementById('sw').addEventListener('click', (el) => {
+    const n = el.currentTarget;
+    n.setAttribute('aria-checked', n.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+    const c = Number((/sw_clicks=(\d+)/.exec(document.getElementById('counts').textContent) || [])[1] || 0);
+    document.getElementById('counts').textContent = document.getElementById('counts').textContent.replace(/sw_clicks=\d+/, 'sw_clicks=' + (c + 1));
+  });
+</script>
+</body></html>
