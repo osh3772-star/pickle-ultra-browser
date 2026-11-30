@@ -421,6 +421,39 @@ overridable with `PU_CONFIG_DIR`):
 | `sheet_tab`, `sheet_range` | where rows are read and cleared | `in`, `in!A2:C200` |
 | `agent_name` | appears in the sheet title `<agent> 인입 (자동 파쇄)` | `Pickle Ultra` |
 
+## Long-running use: keep the daemon warm
+
+A `warm` daemon is what makes the first read of the hour cheap — and a `warm`
+daemon is a process that can die quietly (OOM, a recycled sandbox, a profile
+`SingletonLock` left by a hard kill). A **public default** of one hourly
+liveness check plus **one restart per day at 00:00** keeps both properties:
+
+```bash
+# cron — one-shot verbs, no supervisor needed
+0 * * * * /opt/pickle-ultra-browser/examples/keepalive/daemon-keepalive.sh ensure
+0 0 * * * /opt/pickle-ultra-browser/examples/keepalive/daemon-keepalive.sh restart
+
+# or systemd — one loop, one owner
+#   ExecStart=…/examples/keepalive/daemon-keepalive.sh loop --interval 3600 --daily-at 00:00
+```
+
+`check` starts nothing (exit 0 up / 3 down); `ensure` warms only when down and
+switches idle auto-stop off (`run.sh keep`) so the daemon stays warm; the daily
+`restart` bounds uptime. `00:00` is the shipped default and `--daily-at` moves
+it — the schedule belongs to the deployment, not to the code. Details, log
+format and troubleshooting: [docs/DAEMON-KEEPALIVE.md](docs/DAEMON-KEEPALIVE.md).
+
+## Answer artifacts: the note rule
+
+This tree writes verdict lines, PNG/PDF and JSON — **no Markdown answer files**.
+When an answer is written as a note (it is, by the ask gateway in
+`pickle-ai-gw`), the format is one rule with one implementation: finished
+answers under `notes/<date>/<HHMMSS>-<provider>-<slug>.md` with YAML
+frontmatter, failed/partial text under `failed/` only, and the month MOC plus
+`notes.manifest.json` **derived** from the notes (`ai-gw-notes rebuild`) rather
+than authored here. Field list, slug rule and the search/reuse contract:
+[docs/NOTES.md](docs/NOTES.md). Nothing in this tree re-implements the index.
+
 ## Layout
 
 ```
@@ -429,6 +462,8 @@ bin/          run.sh chain.sh fetch.sh detect-page.py detect-code.sh doctor.sh s
               vault-login.mjs plan-replay.mjs vault-match.py batch.sh chrome-wrapper.sh
               pu-config.sh pu-config.mjs idle-stop.sh
 tests/        HTTP fixture server, fixture pages and the suites (run-tests.sh runs them all)
+examples/     keepalive/ — always-on daemon: hourly socket check, 00:00 daily restart
+docs/         PARITY.md (what was ported and why not), DAEMON-KEEPALIVE.md, NOTES.md
 agent-vault/  vault.py (encrypted store; keys/ and entries/ are gitignored)
 extensions/   vault-intake/  optional: automatic intake (Sheet or file), + selftest-intake.sh
 vendor/       fetch_chrome_deps.py (Chromium shared libraries, no root)
@@ -505,6 +540,13 @@ Install configuration (sheet id, agent name) lives in
   `extractors.mjs`)을 읽어, **브라우저를 열기 전에** Origin·경로·읽기전용을 검사하고 한 세션에서
   순서대로 재생합니다. 로그인은 `vault-login.mjs` 자식 프로세스 몫이라 값이 실행기로 오지 않습니다.
 - **한계**: 데이터센터 IP라 Cloudflare Managed Challenge는 통과하지 못합니다(정상 동작입니다).
+- **상시 운용(기본 `00:00`)**: `examples/keepalive/daemon-keepalive.sh` — 1시간마다 소켓에 실제로 물어
+  살아 있으면 그대로, 죽어 있으면 `run.sh warm`으로 재기동(처음 한 번 `run.sh keep`으로 유휴 자동 종료를
+  끕니다), 하루 한 번 **00:00**(`--daily-at`로 변경)에 `stop`→`warm` 재시작. `check`는 아무것도 켜지
+  않고 상태만 답합니다(0=up, 3=down). 자세히는 [docs/DAEMON-KEEPALIVE.md](docs/DAEMON-KEEPALIVE.md).
+- **답변 노트 규칙**: 이 하네스는 MD 답변 파일을 쓰지 않고, 노트 형식(frontmatter·목차·manifest·검색·
+  재사용)의 구현은 `pickle-ai-gw`의 `lib/notes.mjs` + `bin/ai-gw-notes` 하나입니다. 완성 답변은
+  `notes/<날짜>/…`, 실패·부분 답변은 `failed/`에만. [docs/NOTES.md](docs/NOTES.md).
 
 설치·검증 절차는 [INSTALL.md](INSTALL.md), 설치 직후 사용자에게 할 고지는
 [NOTICE-TO-USER.md](NOTICE-TO-USER.md)에 있습니다.

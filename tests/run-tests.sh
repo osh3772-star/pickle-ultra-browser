@@ -6,7 +6,7 @@
 #
 # Suites: detect routecache chain bootstrap guard leak features selftest
 #         doctor intake intake-file detectfail vaultlogin planguard startup
-#         snapfold resend axhash pdf portcases check portlive
+#         snapfold resend axhash pdf portcases check portlive keepalive
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TREE="$(dirname "$HERE")"
 . "$TREE/bin/pu-config.sh"
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive keepalive"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -50,6 +50,7 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     portlive)  out=$(bash "$HERE/test-port-live.sh" 2>&1); rc=$? ;;
     sheetdrop) out=$(bash "$HERE/test-sheet-drop.sh" 2>&1); rc=$? ;;
     doctorprobe) out=$(bash "$HERE/test-doctor-probe.sh" 2>&1); rc=$? ;;
+    keepalive) out=$(bash "$HERE/test-keepalive.sh" 2>&1); rc=$? ;;
     *) echo "unknown suite: $name" >&2; return 2 ;;
   esac
   # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]".
