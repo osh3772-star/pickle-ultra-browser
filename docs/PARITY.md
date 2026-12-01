@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -118,9 +118,38 @@ every `extract` call.
 |---|---|
 | `skills/agent-vault/SKILL{,.ko}.md` (+308 lines) | This tree has no `skills/` directory; that is their skill-distribution format for the vault's trust model. |
 | their `bin/build-dist.mjs` and README command examples (`state`, `upload`, `select`, `shot --full`, …) | They document commands this tree does not have. |
-| `P-50` click stability, `commit_missing` branch, `shot --full` tile capture | 15차 carries design notes only, no code (16차). |
+| `P-50` click stability, `commit_missing` branch | 15차 carried design notes only; 16차 brought code for `commit_missing` too, but the signal it rules on does not exist in this tree — see the 16차 section below. |
 | `P-25` R0 routing (plan A) | Still waiting on the user's decision. |
 | their four live suites (`test-refs-cap-live`, `test-scroll-facts-live`, `test-mark-line-live`, `test-value-facts-live`) | Not taken as files (they boot their fixtures and their runner), but their **subject** is covered here by `tests/test-port-live.sh` against this tree's own fixtures. |
+
+## 16차 drop (2026-12-01): three items taken, two held
+
+The 16차 patch is again cumulative from `11ebd44` (233 files, +52,513 −1,424) and
+does not apply to this tree as a whole: `git apply --check` against `23d2d14`
+refuses 69 of the 233 files outright, and `git apply --reject` (measured on a
+clean `23d2d14` copy) takes the rest in but leaves 34 files with 170 rejected
+hunks — a partial application would mix their code into ours (this tree's
+`run.sh` is 1,122 lines against their 4,091,
+`cdp-daemon.mjs` 1,672 against 7,583, and their new commands sit on machinery —
+shadow roots, `--scope`, `nav-diag`, `starve-marker`, `--renderer-process-limit`
+— this tree deliberately does not have; see 13차 above). What was taken is below;
+every line of it is wired by hand, runs in this tree's own suites, and was
+measured here on 2026-12-01.
+
+| id | feature | where | how it was verified |
+|---|---|---|---|
+| P-51 | `type` used to type into anything: Blink drops an insert into a disabled or read-only field (and into a non-text control) with no error, so the call ended `status=ok` with whatever the page already held — measured on `23d2d14`: `#off` → `status=ok value="" value_short=1` (blaming a `maxlength` the page never declared), `#box` → `ok value="on"`, `#ro` → `ok value="fixed"` | `bin/type-field.mjs` (new, upstream file: which `<input type>` holds text, contenteditable, unknown-is-not-a-refusal), `bin/run.sh` `type` block (the page facts now carry `tag`/`disabled`/`readOnly`/`contentEditable` in the same round trip as the password check; refusal → `F-SELECTOR not_editable=<tag>:<why> chars=0` + a stderr sentence) | `tests/type-field-cases.mjs` 70 PASS (upstream file, unmodified); live `tests/test-type-editable-live.sh` **16/0**: disabled/readonly/checkbox/radio/file/hidden/select/div/button all refused by name, the disabled field still `value_len=0` and the read-only one still `value_len=5`, text/textarea/contenteditable still type and read back, and a ref from the listing refuses the same way |
+| P-52 | a link target cut at 300 characters said nothing, and a cut URL still parses — so a caller that copied `href=` opened a different page | `bin/mark-line.mjs` (`HREF_CAP`, `hrefPrefix()`, `markNote()` counts href cuts), `bin/cdp-daemon.mjs` (`hrefLen` = the true length; the 300-char payload cut stays), `bin/run.sh` (`href=` moved out of its prefix builder — one place owns the width) | `tests/mark-line-cases.mjs` 22 PASS (up from 17: cut says `href_len=`, a fitting link prints its old bytes, the older-daemon listing cannot invent a length, the stderr sentence names the count and the widest); live `test-port-live.sh` p52-href: a 441-character address → `href_len=441` + the sentence, the short link unchanged |
+| P-53 | the keepalive supervisor — **already here, and ahead**: `1b49ad6` added `examples/keepalive/daemon-keepalive.sh` (their 15차 script); `23d2d14` then hardened it under the external audit UB-01~04 | — | their 16차 file is the 265-line script this tree had at `1b49ad6`; `23d2d14` is 465 lines + `daemon-busy.mjs`. Nothing to take. Their own note says registering it as an always-on loop is an operations decision, not code. |
+
+### 16차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| `commit_missing` branch (`recover=`/`recover_reason=`/`eagain_delta=`/`rlimit_mode=ttl`) | The smallest piece of it is `bin/recover-plan.mjs` (a pure rule), but the signal it rules on comes from `nav-diag` capture, `starve-marker` and `_withSessionRetry` — none of which exist here (13차 "not taken"). It is also unproven on their side: 4 rounds of their own repro rig reproduced `commit_missing` **0 times**; the rule is advisory (“자문안”), and `rlimit_mode=ttl` stays off by default for the same reason. Porting a rule whose trigger this tree cannot produce would add a field that always prints `no_signal`. |
+| `ai-gw` Gemini adapter fixes (`447eae8`) | Another repository (`pickle-ai-gw`), not this tree. |
+| the invalid-CSS-selector observation (`div[[` → `F-NET`, should be `F-SELECTOR reason=invalid_selector`) | True here too (this tree answers `F-NET` for the same reason: the page script throws and the client exits non-zero). Filed as a next-round candidate, not taken in this port. |
+| their `dist/`, `skills/`, `port-queue.md`/`notes.md`, their four new suites as files | Always rebuilt / not this tree's format / runner internals. |
 
 ## 13차 — deliberately not taken
 

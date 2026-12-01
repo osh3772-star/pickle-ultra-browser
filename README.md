@@ -246,6 +246,38 @@ The rule lives in `bin/check-plan.mjs` (which elements count as checkable, what
 browser; the press itself is the daemon's ordinary `click()` (same hit test, same
 ref rule). A `<label for>` or a wrapping `<label>` is followed to its control.
 
+### A field that cannot take text (`type` refuses it)
+
+`bin/run.sh type <url> <ref|css-selector> <text>` types into a field that takes
+text and says what the page kept (`value_len=`, `value_cut=`, `value_short=`).
+What it will not do is type into a field that **cannot** take text: Blink drops an
+insert into a disabled or read-only field — and into anything that is not a text
+control — without an error, so the call used to end `status=ok` with whatever the
+page already held (`value="fixed"`, or `value_short=1` blaming a `maxlength` the
+page never declared). The refusal is now named before anything is typed:
+
+```
+%%CHAIN%% lane=L1 mode=type status=fail code=F-SELECTOR chars=0 url=… not_editable=input:disabled why=disabled next=none
+```
+
+`not_editable=` is `<tag>:<why>` — `input:disabled`, `input:readonly`,
+`input:checkbox`, `select`, `div`, `button` — and `why=` is one of `disabled`,
+`readonly`, `not_a_text_field`. The rule lives in `bin/type-field.mjs` (which
+input types hold text, whether a contenteditable counts, what an unmeasured
+element means) so `tests/type-field-cases.mjs` runs it with no browser, and the
+sentence on stderr names the way out (`wait_for` the field, `check` a box,
+`click` a link). A password field is still refused earlier, as `F-AUTH`.
+
+### A link target that was cut says so (`href_len=`)
+
+An `open` listing cuts a link target at 300 characters, because a signed or
+OAuth URL can be far longer than a line. A cut URL still looks like a whole one
+(it starts with `https://` and parses), so a line now says so instead of passing
+the prefix off as the address: `href=… href_len=441`, with a sentence on stderr
+naming how many were cut. **Do not open a `href=` that carries `href_len=`** —
+read the whole address with `extract`, whose rows cap at 500 and say `cut=`.
+A link that fits prints exactly the bytes it always did.
+
 ### Prebuilt bundles (`dist/`)
 
 `node bin/build-dist.mjs` (esbuild taken from `PU_ESBUILD_DIR`, never installed inside this tree) writes
@@ -284,7 +316,7 @@ that died is cleared before launch when its owner is gone — else every launch 
 | `F-EMPTY` | body under 100 characters | `builtin-browser` |
 | `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault-login` (exit 5) when the vault holds a credential for the host |
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
-| `F-SELECTOR` | the ref or CSS selector matched nothing | `none` |
+| `F-SELECTOR` | the ref or CSS selector matched nothing — or the element cannot take text (`not_editable=<tag>:<why>`, a `type` refusal) | `none` |
 | `F-CHECK` | `check` could not leave the page in the requested state (`radio_cannot_uncheck`, `not_checkable`, `check_disabled`, `check_hidden`, `not_changed`) — the reason is on stderr and `clicks=` says whether anything was pressed | `none` (read the page, or hand the flow over) |
 | `F-DETECT` | the verdict engine failed (crash, empty or invalid JSON, unknown code) | `none` (report it; the page was not judged) |
 
