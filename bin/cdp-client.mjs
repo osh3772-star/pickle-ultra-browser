@@ -8,7 +8,7 @@
 // the strings run.sh's retry greps for ("daemon.sock" / "ECONNREFUSED").
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, statSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, statSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -32,6 +32,15 @@ function tryConnect() {
 // its way out. mkdirSync is atomic, so the directory is the lock: the winner
 // starts the daemon, everyone else waits for the socket, a lock older than 15s
 // is stale, and the lock is always removed in finally.
+//
+// P-54 (na9 17차, 2026-12-01): the winner KEEPS ITS LOCK FRESH while it waits.
+// The wait below can run the whole 15s, which is exactly the stale rule, so
+// without a refresh the last part of a live start is indistinguishable from a
+// dead starter: a second client removes the lock, takes it and spawns a second
+// daemon on the same socket and profile. The other holder of this lock,
+// bin/vault-login.mjs, has refreshed it since this tree's keepalive work (its
+// wait is 60s); this file was missed. A dead starter's lock still goes stale,
+// because nothing refreshes it (tests/test-start-lock.sh proves both).
 const START_LOCK = join(STATE_DIR, 'daemon.start.lock');
 async function ensureDaemon() {
   try { const s = await tryConnect(); s.destroy(); return; } catch {}
@@ -64,6 +73,9 @@ async function ensureDaemon() {
     child.unref();
     for (let i = 0; i < 60; i++) {
       await sleep(250);
+      // Every ~2s: we hold the lock and someone may be reading its age right
+      // now. Cheap (one utimes) and it cannot fail the start (the catch).
+      if (i % 8 === 7) { try { const now = new Date(); utimesSync(START_LOCK, now, now); } catch {} }
       try { const s = await tryConnect(); s.destroy(); return; } catch {}
     }
     throw new Error('cdp-client: cannot connect to daemon.sock (ECONNREFUSED) — daemon did not start; see cdp-daemon.log');

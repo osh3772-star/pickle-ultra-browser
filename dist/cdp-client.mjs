@@ -3,7 +3,7 @@
 // bin/cdp-client.mjs
 import { connect } from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, statSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, statSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 var STATE_DIR = process.env.PICKLE_ULTRA_STATE_DIR || join(homedir(), ".local", "share", "pickle-ultra-browser");
@@ -70,6 +70,13 @@ async function ensureDaemon() {
     child.unref();
     for (let i = 0; i < 60; i++) {
       await sleep(250);
+      if (i % 8 === 7) {
+        try {
+          const now = /* @__PURE__ */ new Date();
+          utimesSync(START_LOCK, now, now);
+        } catch {
+        }
+      }
       try {
         const s = await tryConnect();
         s.destroy();
