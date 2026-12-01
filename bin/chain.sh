@@ -29,12 +29,32 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Public tree and the older ub-* tree differ only in this file's name.
 if [ -f "$HERE/pu-config.sh" ]; then . "$HERE/pu-config.sh"; else . "$HERE/ub-config.sh"; fi
 
-MODE="${1:?usage: chain.sh read|open <url>}"
-URL="${2:?usage: chain.sh read|open <url>}"
+# ---------------------------------------------------------------- 인자 계약
+# The chain takes <mode> <url> and NOTHING else (P-69/P-71 port, na9 19차
+# 2026-12-02). Before this guard `chain.sh read <url> --lean` read the page with
+# the filter off and said nothing, and an extra argument was simply dropped. The
+# chain answers with the UNFILTERED page by design — a caller who wants
+# --lean/--fp/--no-nav/--fail-http calls run.sh directly, and the sentence says so.
+# Every refusal is exit 2 before the first lane: no request, no daemon, no socket.
+if [ $# -lt 2 ]; then
+  echo "chain.sh: 인자가 모자란다 — usage: chain.sh read|open <url>" >&2; exit 2
+fi
+MODE="$1"; URL="${2:-}"
 case "$MODE" in
   read|open) ;;
+  -*) echo "chain.sh: 알 수 없는 옵션 '$MODE' — 첫 인자는 read 또는 open 이다 (필터 옵션은 run.sh read <url> … 으로)" >&2; exit 2 ;;
   *) echo "chain.sh: unknown mode '$MODE' (expected read or open)" >&2; exit 2 ;;
 esac
+case "$URL" in
+  '') echo "chain.sh: URL 이 비었다 — usage: chain.sh read|open <url>" >&2; exit 2 ;;
+  -*) echo "chain.sh: 알 수 없는 옵션 $URL — chain 은 <mode> <url> 만 받는다. '-' 로 시작하는 인자는 URL 이 아니다 (필터 옵션은 run.sh read <url> … 으로)" >&2; exit 2 ;;
+esac
+if [ $# -gt 2 ]; then
+  case "${3:-}" in
+    -*) echo "chain.sh: 알 수 없는 옵션 ${3} — chain 은 <mode> <url> 만 받는다 (필터 옵션은 run.sh read <url> … 으로)" >&2; exit 2 ;;
+  esac
+  echo "chain.sh: 인자가 너무 많다 ($#) — usage: chain.sh read|open <url> (옵션은 run.sh read <url> … 으로)" >&2; exit 2
+fi
 START=$(date +%s.%N)
 elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}'; }
 

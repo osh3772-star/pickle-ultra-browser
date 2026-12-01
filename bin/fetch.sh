@@ -13,6 +13,13 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 URL="${1:?usage: fetch.sh <url>}"
 . "$HERE/pu-config.sh"
+# A URL a client passes must not be read by curl as one of its own options (P-71
+# port, na9 19차 2026-12-02). Measured here before this guard: `bin/fetch.sh
+# "-K<file>"` made curl read that file as its configuration — the request came
+# from the file, not from the caller — and the lane answered normally.
+case "$URL" in
+  -*) echo "fetch.sh: 알 수 없는 옵션 $URL — 이 레인은 <url> 하나만 받는다. URL 은 '-' 로 시작하지 않는다" >&2; exit 2 ;;
+esac
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36'
 MAXTIME="${L0_TIMEOUT:-20}"
 MINCHARS="${L0_MINCHARS:-100}"
@@ -92,7 +99,9 @@ ERR=$(mktemp "$TMPDIR/l0-XXXXXX.err")
 HDR=$(mktemp "$TMPDIR/l0-XXXXXX.hdr")
 trap 'rm -f "$HTML" "$TXT" "$ERR" "$HDR"' EXIT
 
-CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' "$URL" 2>"$ERR")
+# `--` before the URL: curl treats an argument as an option otherwise, and this
+# lane's URL comes from a caller.
+CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' -- "$URL" 2>"$ERR")
 RC=$?
 HTTP=${CURLW%%"$(printf '\t')"*}
 EFFURL=${CURLW#*"$(printf '\t')"}
@@ -144,7 +153,7 @@ if [ "$CODE" != "-" ]; then
         WAIT_MS=$RA_MS
         echo "fetch.sh: 사이트가 ${WAIT_MS}ms 뒤 다시 오라고 했다 — 기다린 뒤 한 번 더 묻는다" >&2
         sleep "$(awk -v ms="$WAIT_MS" 'BEGIN{printf "%.3f", ms/1000}')"
-        CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' "$URL" 2>"$ERR")
+        CURLW=$(curl -sS -A "$UA" -L -D "$HDR" --max-time "$MAXTIME" -o "$HTML" -w '%{http_code}\t%{url_effective}' -- "$URL" 2>"$ERR")
         RC=$?
         HTTP=${CURLW%%"$(printf '\t')"*}
         EFFURL=${CURLW#*"$(printf '\t')"}
