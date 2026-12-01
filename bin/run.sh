@@ -19,6 +19,12 @@ run.sh <cmd>
                               이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
                               링크 주소가 300자에서 잘렸으면 href_len= — 그 주소를 그대로 열지 마라
   read <url>                  본문 읽기: 텍스트 + 판정 줄
+  open|read ... --no-nav      다시 열지 않고 탭이 지금 들고 있는 문서로 답한다
+  open <url> --diff --no-nav  이 문서·이 옵션의 직전 목록과 달라진 줄만 (목록은 내지 않는다)
+                              판정 줄: diff=1 baseline=<0|1> [added=] [removed=] [changed=] [diff_truncated=]
+  open|read ... --fail-http[=4xx|5xx|all]   사이트가 HTTP 오류(>=400)로 답한 문서를 성공으로 읽지 않는다
+                              (404/410 → F-NOTFOUND, 그 밖 → F-SERVER, reason=status_<n>)
+                              판정 줄: 사이트가 오류로 답했을 때만 http=<n>
   open|read ... --compact     스냅샷 접기: 자식 텍스트 하나를 부모 줄로 (`role: text`)
   open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
   click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
@@ -348,6 +354,15 @@ const __pu_facts = () => {
     } catch (e) { return false; }
   };
   const txt = document.body ? (document.body.innerText || '') : '';
+  // The document's own HTTP status (P-61): Chrome 109+ exposes it on the
+  // navigation entry. The engine needs it to tell a 429 rate limit from a 403
+  // block, and the line has to say it when the site answered with an error
+  // page that otherwise reads as content.
+  let http = 0;
+  try {
+    const nav = performance.getEntriesByType('navigation')[0];
+    http = (nav && nav.responseStatus) ? nav.responseStatus : 0;
+  } catch (e) { http = 0; }
   const pws = [];
   for (const el of document.querySelectorAll('input')) {
     const t = String(el.type || '').toLowerCase();
@@ -365,7 +380,7 @@ const __pu_facts = () => {
     'cloudflare ray id', 'cf-wrapper'];
   const markers = MARKERS.filter((m) => html.indexOf(m) >= 0);
   return { url: location.href, title: document.title, text: txt.slice(0, 20000),
-    textChars: txt.trim().length, links: document.querySelectorAll('body a[href]').length,
+    textChars: txt.trim().length, http, links: document.querySelectorAll('body a[href]').length,
     forms: document.forms.length, blocks: document.querySelectorAll('p,h2,h3,h4,li,article,section,td').length,
     passwords: pws, markers };
 };
@@ -398,22 +413,62 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   # --compact / --depth N (P-08): the snapshot's own size controls, accepted
   # before or after the URL. Opt-in, because the historical line format is what
   # snaptrim and every caller's before/after diff were written against.
-  SNAP_COMPACT=0; SNAP_DEPTH=""; ARGS=()
+  SNAP_COMPACT=0; SNAP_DEPTH=""; NONAV=0; DIFF=0; FAILHTTP=off; ARGS=()
   while [ $# -gt 0 ]; do
     case "${1:-}" in
       --compact) SNAP_COMPACT=1; shift ;;
       --depth) SNAP_DEPTH=${2:-}; shift 2 ;;
       --depth=*) SNAP_DEPTH=${1#--depth=}; shift ;;
+      # --no-nav (P-63 port, 18차): report the document the tab already shows
+      # instead of loading the URL again. A workflow's next question (did the
+      # click change anything?) is about the page as it stands; re-navigating
+      # would answer about a fresh page.
+      --no-nav) NONAV=1; shift ;;
+      # --diff (P-63): the lines that changed since the previous listing of THIS
+      # document with THESE options, instead of the whole tree. The daemon has
+      # rendered that diff since 2026-11-27 (`p.snapshot({diff:true})`), but only
+      # `-f` could ask for it — so confirming an action from the CLI cost the
+      # whole listing. open only, and only with --no-nav: a diff of a fresh load
+      # compares two documents and would say "everything changed" about a page
+      # load (refused below, before a browser or a state directory is touched).
+      --diff) DIFF=1; shift ;;
+      --diff=*) echo "run.sh: --diff 는 값을 받지 않는다 ($1)" >&2; exit 2 ;;
+      # --fail-http[=4xx|5xx|all] (P-61): the site's own error answer (an HTTP
+      # status >= 400 on the document) ends this command as a failure instead of
+      # being read as the page's content. Off by default: a 404 page can be the
+      # thing a caller wanted to see, and its body is the answer then.
+      --fail-http) FAILHTTP=all; shift ;;
+      --fail-http=*) FAILHTTP=${1#--fail-http=}; shift ;;
       *) ARGS+=("${1:-}"); shift ;;
     esac
   done
   if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
-  URL=${1:?usage: run.sh open|read [--compact] [--depth N] <url>}
+  URL=${1:?usage: run.sh open|read [--compact] [--depth N] [--no-nav] [--diff] [--fail-http[=4xx|5xx|all]] <url>}
+  if [ "$DIFF" = 1 ]; then
+    # Both refusals happen before a browser, a state directory or a request: an
+    # argument error must not leave a daemon behind (the same rule --fail-http
+    # follows below).
+    if [ "$MODE" = "read" ]; then
+      echo "run.sh: read 는 본문 텍스트를 돌려준다 — 변경분은 트리에서만 뜻이 있다. 변경은 open <url> --diff --no-nav 로 보고, 본문은 read --no-nav 로 읽어라" >&2
+      exit 2
+    fi
+    if [ "$NONAV" != 1 ]; then
+      echo "run.sh: --diff 는 탭이 지금 들고 있는 문서를 견준다 — --no-nav 와 함께 써라 (새로 열면 문서가 달라 늘 '전부 변경'이 된다)" >&2
+      exit 2
+    fi
+  fi
+  # A mode this lane does not know is refused before any browser work (exit 2,
+  # the same place and the same code as --depth's integer check).
+  pu_http_mode_ok "${FAILHTTP:-off}" || {
+    echo "run.sh: --fail-http 는 off|all|4xx|5xx 중 하나다: ${FAILHTTP}" >&2; exit 2; }
   # Snapshot options, as the inside of `p.snapshot({...})`. Empty when neither
   # flag is given, so the historical call is exactly what a caller who passes
   # nothing gets.
   SNAP_ARGS=""
   [ "$SNAP_COMPACT" = "1" ] && SNAP_ARGS="${SNAP_ARGS}compact: true, "
+  # --diff rides on the same snapshot call: the daemon keeps the baseline for
+  # this scope+option key and answers with the change.
+  [ "$DIFF" = "1" ] && SNAP_ARGS="${SNAP_ARGS}diff: true, "
   if [ -n "$SNAP_DEPTH" ]; then
     case "$SNAP_DEPTH" in
       ''|*[!0-9]*) echo "run.sh: --depth 는 0 이상의 정수다: $SNAP_DEPTH" >&2; exit 2 ;;
@@ -427,7 +482,16 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   OUT=$(mktemp "$TMPDIR/pu-out-XXXXXX.txt")
   PROBE=$(mktemp "$TMPDIR/pu-probe-XXXXXX.json")
   trap 'rm -f "$TMPJS" "$RAW" "$OUT" "$PROBE"' EXIT
-  if [ "$MODE" = "open" ] && [ "${PU_MARKS:-1}" != "0" ]; then
+  # A read normally loads the URL. --no-nav asks about the document the tab
+  # already holds; nothing is asked to move, so there is nothing to settle.
+  if [ "$NONAV" = 1 ]; then
+    READNAVJS=""
+  else
+    READNAVJS=$(navjs "$URLJSON" "$SETTLE_MS")
+  fi
+  # --diff prints the change, not a listing: %%MARK%% costs a second pass over
+  # every element and its refs belong to a listing the caller did not ask for.
+  if [ "$MODE" = "open" ] && [ "${PU_MARKS:-1}" != "0" ] && [ "$DIFF" != 1 ]; then
     MARKJS=$(cat <<JSEOF
   try {
 $CSSPATHFN
@@ -490,7 +554,7 @@ try {
   t = await taskSpace("pu-main");
   const p = __page = await t.acquirePage("read");   // warm tab reuse — see cdp-daemon acquirePage()
 $UAJS
-$(navjs "$URLJSON" "$SETTLE_MS")
+$READNAVJS
 $DOMFACTSJS
   try { __fs0.writeFileSync($(jstr "$PROBE"), JSON.stringify(await p.evaluate(__pu_facts))); } catch (e) {}
   console.log($snapcall);
@@ -565,6 +629,29 @@ raw = sys.stdin.read().strip()
 try: print(json.loads(raw).get("reason") or "")
 except Exception: print("")')
   [ "$CODE" = "F-EMPTY" ] && CODE=-
+  # P-61 (na9 18차): the document's own HTTP status. The lane measured it all
+  # along (the probe's `http`) and used it only to pick a code, so a 404/500 page
+  # with real text came back as `status=ok` with that text as the body. The rule
+  # is in bin/pu-config.sh (pu_http_*); here it only rides on the line, and costs
+  # nothing when the site answered 2xx/3xx (line unchanged).
+  HTTPF=$(pu_http_fields "$PROBE")
+  HTTPST=0
+  case "$HTTPF" in ' http='*) HTTPST=${HTTPF# http=} ;; esac
+  case "${HTTPST:-0}" in ''|*[!0-9]*) HTTPST=0 ;; esac
+  HTTPIN="${HTTPF# }"      # the same fields without the separator space result_line adds
+  HTTPWHY=""
+  if [ "$HTTPST" -ge 400 ] && [ "${HTTP_NOTED:-0}" != 1 ]; then
+    HTTP_NOTED=1
+    echo "run.sh: 이 문서는 HTTP ${HTTPST}로 답했다 — 서버가 준 오류 페이지의 본문이다 (사이트의 정상 페이지가 아니다)" >&2
+  fi
+  # --fail-http: the caller asked for the site's error answer to end the run.
+  # Only a page that would otherwise read as content is changed; a more specific
+  # verdict (F-IP on 403, F-RATE on 429) keeps its code.
+  if [ "$CODE" = "-" ] && pu_http_fails "$HTTPST" "${FAILHTTP:-off}"; then
+    CODE=$(pu_http_code "$HTTPST")
+    REASON="status_${HTTPST}"
+    HTTPWHY=" reason=status_${HTTPST}"
+  fi
   if [ "$CODE" != "-" ]; then
     [ "${PU_DEBUG:-}" = "1" ] && cat "$OUT" >&2
     if [ "$CODE" = "F-RATE" ]; then
@@ -573,14 +660,14 @@ except Exception: print("")')
       RA_MS=$(python3 "$HERE/ratewin.py" suggest "$URL" 2>/dev/null | sed -n 's/.*window_ms=\([0-9]*\).*/\1/p' | head -1)
       [ -n "${RA_MS:-}" ] || RA_MS=${PU_RATE_WINDOW_MS:-15000}
       python3 "$HERE/ratewin.py" note "$URL" --ms "$RA_MS" --why "${REASON:-unknown}" >/dev/null 2>&1 || true
-      result_line "$MODE" fail "$CODE" "$CHARS" builtin-browser "rate=1 tries=1 rate_window=1 window_ms=$RA_MS reason=\"${REASON:-unknown}\""
+      result_line "$MODE" fail "$CODE" "$CHARS" builtin-browser "rate=1 tries=1 rate_window=1 window_ms=$RA_MS reason=\"${REASON:-unknown}\"$HTTPF"
       exit 1
     fi
-    result_line "$MODE" fail "$CODE" "$CHARS" "$(next_for_code "$CODE")"; exit 1
+    result_line "$MODE" fail "$CODE" "$CHARS" "$(next_for_code "$CODE")" "$HTTPIN$HTTPWHY"; exit 1
   fi
   if [ "$MODE" = "read" ] && [ "$CHARS" -lt 100 ]; then
     [ "${PU_DEBUG:-}" = "1" ] && cat "$OUT" >&2
-    result_line "$MODE" fail F-EMPTY "$CHARS" builtin-browser; exit 1
+    result_line "$MODE" fail F-EMPTY "$CHARS" builtin-browser "$HTTPIN"; exit 1
   fi
   cat "$OUT"
   printf '\n'
@@ -597,7 +684,21 @@ except Exception: print("")')
       [ -n "$REFSNOTE" ] && echo "run.sh: $REFSNOTE" >&2 ;;
   esac
   RLANDED=$(landed_fields "$URL" "${FINALURL:-}" 0)
-  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED${REFSLINE:+ $REFSLINE}"
+  # --diff (P-63): what the daemon compared, and what it found. The body is the
+  # change; the fields are bin/snap-diff.mjs's (one rule, and its cases run it).
+  DIFFF=""
+  if [ "$DIFF" = 1 ]; then
+    DIFFF=$(node "$HERE/snap-diff.mjs" --fields-file "$OUT" 2>/dev/null || true)
+    if [ -n "$DIFFF" ]; then
+      DIFFNOTE=$(node "$HERE/snap-diff.mjs" --note "$DIFFF" 2>/dev/null || true)
+      [ -n "$DIFFNOTE" ] && echo "run.sh: $DIFFNOTE" >&2
+    else
+      DIFFF="diff=1 diff_missing=1"
+      echo "run.sh: --diff 를 요청했는데 본문에 snapshot-diff 줄이 없다 — 데몬·dist/ 가 이 플래그보다 오래됐을 수 있다 (dist 재빌드)" >&2
+    fi
+    echo "run.sh: --diff 는 목록(%%MARK%%)을 내지 않는다 — 다음 동작에 쓸 ref 는 open 으로 새로 받아라" >&2
+  fi
+  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED${HTTPF}${DIFFF:+ $DIFFF}${REFSLINE:+ $REFSLINE}"
   exit 0
 fi
 

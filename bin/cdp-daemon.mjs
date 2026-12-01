@@ -56,6 +56,10 @@ import util from 'node:util';
 // their own module because they are the part that can be wrong in interesting
 // ways and this way tests/test-snapfold.sh checks them without a browser.
 import { foldEntries, limitDepth } from './snapfold.mjs';
+// The snapshot-diff comparing rule (P-63 port, 18차): the shell, this daemon and
+// the cases all read one module, so the body and the verdict line cannot
+// disagree about what changed.
+import { diffTree, diffBody } from './snap-diff.mjs';
 // A selector the engine cannot parse is the caller's typo, not a network fault
 // (na9 17차): one predicate names it here so run.sh can answer F-SELECTOR
 // instead of F-NET (tests/sel-error-cases.mjs runs the samples offline).
@@ -797,7 +801,7 @@ class PUPage {
   constructor(space, targetId, sessionId, label) {
     this.space = space; this.targetId = targetId; this.sessionId = sessionId; this.label = label;
     this.busy = false;      // acquirePage()/finish() reuse bookkeeping
-    this._snapBaselines = new Map();  // scopeKey -> Map(key -> rendered line); '' is the unscoped baseline
+    this._snapBaselines = new Map();  // scopeKey -> {doc, lines: Map(key -> rendered line)}; '' is the unscoped baseline
     this._sigCursor = 0;    // drainEvents() cursor into browserSignals
     this._dlCursor = 0;     // drainEvents() cursor into downloadLog
   }
@@ -1040,34 +1044,22 @@ class PUPage {
     } catch {}
     header.push(...notes);
     const rendered = entries.map(e => this._renderSnapLine(e));
-    if (opts.diff) return this._diffSnapshot(entries, rendered, header, scopeKey);
-    this._snapBaselines.set(scopeKey, new Map(entries.map((e, i) => [e.key, rendered[i]])));
+    // Which document these lines belong to (P-63): a diff is only between the
+    // same document, and a snapshot after a navigation shares no node identity
+    // with the one before it — every line would read as "changed".
+    let docId = null;
+    try { const ds = await this.docState(); docId = (ds && ds.loaderId) || null; } catch { docId = null; }
+    if (opts.diff) return this._diffSnapshot(entries, rendered, header, scopeKey, docId);
+    this._snapBaselines.set(scopeKey, { doc: docId, lines: new Map(entries.map((e, i) => [e.key, rendered[i]])) });
     return header.concat(rendered).join('\n');
   }
-  _diffSnapshot(entries, rendered, header, scopeKey = '') {
-    const cur = new Map(entries.map((e, i) => [e.key, rendered[i]]));
+  // The comparing rule is bin/snap-diff.mjs (P-63): this method only reads the
+  // baseline for this scope and stores the new one.
+  _diffSnapshot(entries, rendered, header, scopeKey = '', docId = null) {
     const prev = this._snapBaselines.get(scopeKey) || null;
-    this._snapBaselines.set(scopeKey, cur);
-    if (!prev) {
-      return header.concat(['snapshot-diff: no baseline yet — full tree below'], rendered).join('\n');
-    }
-    const out = [];
-    let added = 0, removed = 0, changed = 0;
-    entries.forEach((e, i) => {
-      const line = rendered[i];
-      if (!prev.has(e.key)) { out.push('+ ' + line); added++; }
-      else if (prev.get(e.key) !== line) { out.push('~ ' + line); changed++; }
-    });
-    for (const [k, line] of prev) {
-      if (!cur.has(k)) { out.push('- ' + line); removed++; }
-    }
-    const MAXD = 200;
-    const shown = out.slice(0, MAXD);
-    if (out.length > MAXD) shown.push('... diff truncated (' + (out.length - MAXD) + ' more lines)');
-    return header.concat(
-      ['snapshot-diff: +' + added + ' -' + removed + ' ~' + changed],
-      shown.length ? shown : ['(no changes)'],
-    ).join('\n');
+    const result = diffTree(prev, entries, rendered, docId);
+    this._snapBaselines.set(scopeKey, { doc: docId, lines: new Map(entries.map((e, i) => [e.key, rendered[i]])) });
+    return header.concat(diffBody(result)).join('\n');
   }
   // --- Input primitives (carried over from the earlier harness build) ---
   // elements(): interactive-element snapshot with e-ids + center coords.

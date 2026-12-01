@@ -188,3 +188,72 @@ def host(u):
 a, b = host(sys.argv[1]), host(sys.argv[2])
 print("" if (not a or not b or a == b) else " landed_elsewhere=1 from_host=%s to_host=%s" % (a, b))' "$1" "${2:-}"
 }
+
+# ---- The document's own HTTP status (P-61, 2026-12-01) ----------------------
+# The curl lane has always said `http=<code>` (bin/fetch.sh:26). The browser lane
+# measured the same number — `performance.getEntriesByType('navigation')[0]
+# .responseStatus`, falling back to the daemon's Network.responseReceived of the
+# main document (run.sh writes it into the probe as `http`) — and then used it
+# only to PICK a verdict: 403/429/451 and some 503s become F-IP/F-RATE, and
+# everything else falls through. So a site that answers 404 or 500 with a real
+# error page (a normal-length one, e.g. Chrome-dev fixture /reload-missing) was
+# read as the page's content and the line said `status=ok` with the site's
+# "not here" text in the body. The number the detector used was never shown.
+#
+# The rule here is one place, so the lane and the tests agree:
+#   * a status is only a status when it is an integer 100..599 (0/blank/garbage
+#     means "not known", never a verdict about the page);
+#   * the field is shown only for a site's ERROR answer (>= 400). A 2xx/3xx
+#     document line stays byte-identical to what callers already parse, which is
+#     the rule every added field in this tree has kept (P-45/P-46/P-52/P-58).
+#   * the code names are the two the skill has documented since the beginning and
+#     that no lane raised for a page: F-NOTFOUND (404/410) and F-SERVER (the rest
+#     of 4xx/5xx). They are raised only when the caller asks (--fail-http).
+# An empty file, a missing file, and a JSON that is not an object are all "not
+# known" — a broken probe must never turn into a verdict about the site.
+pu_http_status() { # probe.json -> a status in 100..599, else 0
+  [ -f "${1:-}" ] || { printf '0\n'; return 0; }
+  python3 -c 'import json,sys
+TRY = (ValueError, TypeError)
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8", errors="replace"))
+except Exception:
+    print(0); sys.exit(0)
+if not isinstance(d, dict):
+    print(0); sys.exit(0)
+v = d.get("http")
+try:
+    n = int(v)
+except TRY:
+    n = 0
+print(n if 100 <= n <= 599 else 0)' "$1" 2>/dev/null || printf '0\n'
+}
+pu_http_fields() { # probe.json -> "" or " http=<n>" (a site error answer only)
+  local st
+  st=$(pu_http_status "${1:-}")
+  case "${st:-}" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$st" -ge 400 ] || return 0
+  printf ' http=%s' "$st"
+  return 0
+}
+pu_http_code() { # status -> "" | F-NOTFOUND (404/410) | F-SERVER (rest of 4xx/5xx)
+  case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$1" -ge 400 ] || return 0
+  case "$1" in 404|410) printf 'F-NOTFOUND' ;; *) printf 'F-SERVER' ;; esac
+  return 0
+}
+pu_http_fails() { # status mode(off|all|4xx|5xx) -> exit 0 when the mode covers this status
+  local st="${1:-0}" mode="${2:-off}"
+  case "$st" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$st" -ge 400 ] || return 1
+  case "$mode" in
+    all) return 0 ;;
+    4xx) [ "$st" -ge 400 ] && [ "$st" -le 499 ] && return 0 ;;
+    5xx) [ "$st" -ge 500 ] && [ "$st" -le 599 ] && return 0 ;;
+  esac
+  return 1
+}
+pu_http_mode_ok() { # the --fail-http value a caller may pass (0 = known)
+  case "${1:-}" in off|all|4xx|5xx) return 0 ;; esac
+  return 1
+}

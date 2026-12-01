@@ -2,7 +2,7 @@
 // fake-daemon.mjs — a stand-in for cdp-daemon that answers the client protocol without
 // a browser (P-09 tests).
 //
-//   node tests/fake-daemon.mjs --sock /tmp/x/cdp-daemon.sock --mode ok|drop|partial|err
+//   node tests/fake-daemon.mjs --sock /tmp/x/cdp-daemon.sock --mode ok|drop|partial|err [--out <path>]
 //
 // It is not a CDP server: it speaks the one line of the daemon's own protocol the client
 // uses ({type:"run",script} -> {type:"out"|"err"|"done"}). That is enough to prove how the
@@ -18,7 +18,7 @@
 // Every accepted connection is appended to <sock-dir>/connections.log, so a test can prove
 // that a mutating command was NOT re-sent (one line, not two).
 import { createServer } from 'node:net';
-import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -33,6 +33,10 @@ const SAVE = opt('--save-script', '');
 // --err-text: what an `err` mode daemon says. The client writes it to stderr,
 // which is where run.sh looks for the daemon's name for the failure.
 const ERRTEXT = opt('--err-text', 'cdp-daemon: Error: fake-daemon refused\n');
+// --out <path>: the body the answer carries, read fresh on every request. A test
+// that needs a verdict line built from a particular body (a snapshot diff, a
+// probe) swaps the file instead of the daemon.
+const OUTFILE = opt('--out', '');
 if (!SOCK) { console.error('fake-daemon: --sock <path> is required'); process.exit(2); }
 const LOG = join(dirname(SOCK), 'connections.log');
 
@@ -54,7 +58,9 @@ const server = createServer((sock) => {
     if (MODE === 'drop') { sock.destroy(); return; }
     if (MODE === 'partial') { send({ type: 'out', text: 'partial-line\n' }); sock.destroy(); return; }
     if (MODE === 'err') { send({ type: 'err', text: ERRTEXT }); send({ type: 'done', code: 1 }); sock.end(); return; }
-    send({ type: 'out', text: 'fake-daemon ran the script\n' });
+    let body = 'fake-daemon ran the script\n';
+    if (OUTFILE) { try { body = readFileSync(OUTFILE, 'utf8'); } catch {} }
+    send({ type: 'out', text: body });
     send({ type: 'done', code: 0 });
     sock.end();
   });
