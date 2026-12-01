@@ -520,6 +520,20 @@ Install configuration (sheet id, agent name) lives in
 
 ## Limits
 
+- **An argument a command does not take is refused, not dropped (na9 19차
+  P-69/P-71/P-72, ported 2026-12-02).** Before this port `run.sh read <url>
+  --leann` read the page with the filter off and said nothing (the caller thought
+  it had a filtered answer), `run.sh read --leann <url>` made `--leann` the URL,
+  `run.sh shot <url> out.png --full` saved a viewport PNG that read like the tall
+  page, and `chain.sh read <url> --lean` answered with the unfiltered page. Now an
+  unknown option or a second positional exits 2 with one sentence before any
+  browser, socket or request; `--` makes the rest positional (`type <url> -- '#q'
+  -5`, `click <url> -- e3`); `chain.sh` takes `<mode> <url>` and nothing else and
+  points a filtered caller at `run.sh`; `batch.sh` fails a step that breaks its own
+  shape (`warm extra`, `js a b`, `read` with no URL); `shot --full/--clip/--ref/
+  --tile` says those flags are not in this build; and `fetch.sh` never hands a
+  dash-leading URL to curl — measured here, `fetch.sh "-K<file>"` made curl read
+  that file as its own configuration, so the request came from the file.
 - **The line says the document's own HTTP status (na9 18차 P-61, ported
   2026-12-01).** `open`/`read` now carry `http=<n>` when the site answered with
   an error page (>= 400) — before this port the browser lane measured the status

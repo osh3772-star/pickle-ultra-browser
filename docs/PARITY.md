@@ -207,6 +207,39 @@ carry this port's code (+33/−3 and +9/−1). Both were run live: the dist daem
 answers `notShown=2` from the fixture and names `invalid_selector` the same way
 the `bin/` daemon does.
 
+## 19차 drop (2026-12-02): three guard items taken, the rest held
+
+The 19차 delta is na9's build-loop round, and their `19차-changes.patch` is the
+whole fork against `11ebd44` (259 files, +60,016 −1,425): applying it wholesale
+is what this tree never does. Every item below was judged against `693f74e`
+first, and only the ones that answer a defect that exists **here** were wired in
+by hand.
+
+### 19차 — taken (P-69, P-71, P-72: an argument is refused, not dropped)
+
+| id | what this tree was missing (measured) | what was taken | tests |
+|---|---|---|---|
+| P-69 | `run.sh read <url> --leann` read the page and said nothing (`*) ARGS+=("${1:-}")` swallowed it); `run.sh read --leann <url>` made `--leann` the URL and navigated to it; `shot <url> o.png --full` saved a viewport PNG that reads like the tall page; `scroll <url> --down` scrolled 5 times. `check`/`extract`/`pdf` already refused | `opt_refuse`/`refuse_extra` in `bin/run.sh` (one sentence, exit 2, before a browser, a state directory or a socket), `--` = the rest of the arguments are positional, a second positional refused, read/open name the options they do take, `shot` says `--full/--clip/--ref/--tile` are not in this build, a scroll count that is not a number is refused instead of read as 5 | `tests/test-arg-guard.sh` **28/0** (refusals after and before the URL, extra positional, shot flags, click/type/scroll, no socket, no verdict line, no PNG); the `known-option` case proves `--depth`'s own integer check still answers |
+| P-71 | `chain.sh read <url> --lean` answered with the unfiltered page (the chain takes `<mode> <url>` by design but said nothing about the extra); `bin/fetch.sh "-K<file>"` made curl read that file as its configuration — measured here: the request came from the file and the lane answered normally | the chain's argument contract (`$#` exactly 2, mode `read|open`, a dash-leading mode/URL refused, an empty URL refused, the sentence points a filtered caller at `run.sh`), `--` before `$URL` in both curl calls, `fetch.sh` refuses a dash-leading URL | `tests/test-arg-guard.sh` (8 chain refusals: none starts a lane, no socket) |
+| P-72 | `batch.sh` ran `warm extra`, dropped the second argument of `js a b`, and gave `read` with no URL a run.sh usage text under a step header that did not say what it expected | per-step grammar in `bin/batch.sh` (session steps 0 arguments, `js` exactly 1 file, `read`/`open` a URL; a broken step is a failed step) | `tests/test-arg-guard.sh` (`steps=4 ok=0 fail=4`, rc=1, two sentences) |
+
+No `dist/` rebuild: none of the three touches `bin/cdp-daemon.mjs` or
+`bin/cdp-client.mjs`. Live, one session (local fixture server): `run.sh open
+http://127.0.0.1:<port>/form.html` → `status=ok chars=134`, i.e. the ordinary
+path is unchanged; daemon stopped afterwards, 0 Chrome processes left.
+
+### 19차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| P-70 `state check` loss report (`ls_dropped=`/`ls_skipped=`) | Same premise as P-67: `state save/load/check` (`bin/state-file.mjs`) is still not here (13차 P-14/P-33). The 19차 patch only adds the report to a store this tree does not have. |
+| `recover=` rule rewrite (`commit_missing` → `stop_reload`, `request_aborted`/`crash` → `new_tab`), `eagain_src=` (client stderr counted too), `diag=` always on, `recover=none/unreached`, `bin/nav-facts.mjs`, `recoverFields` | The signal it rules on does not exist here: no `nav-diag` capture, no `starve-marker`, no `_withSessionRetry`, no `recover=` field at all (13차/18차 "not taken"). Their own measurement says the pressure band that produces `commit_missing` also kills the recovery client (`recover=none/unreached` 3/3), so what shipped is a vocabulary, not a path. |
+| `--tile N` clamp (`tile_clamped=1` is their own 20차 candidate) and the `late_imgs=`/`mut=` band fields | Both ride on `shot --full` band capture (`bin/shot-bands.mjs`), which this tree does not have (P-39, 13차/17차). Their report itself notes `--tile` cannot exceed the viewport height and that the line does not say so. |
+| P-73 `dist/` entry guard (`bin/entry-guard-cases.mjs`, `test-entry-guard.sh`) | The defect class it prevents — a module in the daemon's bundle graph guarding with `import.meta.url === pathToFileURL(argv[1])` — is **not present here**: every guard in this tree's bundle graph (`snap-diff.mjs`, `sel-error.mjs`, `snapfold`-side helpers) is name-based (`split('/').pop()` / `endsWith`). The one upstream fix in that patch (bundling `selftest-intake.mjs`) is already covered here: `dist/vault-intake.mjs` inlines it and `selftest` resolves. |
+| `.gitignore` `browser/` (CAPTCHA/2FA screenshots) | Already here since `11ebd44`, same comment. |
+| their `dist/` bundles, their new suites as files, `port-queue.md` | Always rebuilt here / re-hosted in this tree's runner / not this tree's format. |
+| ai-gw `APP_ERROR_RE` fix (app error card saved as `status=ok`) | Another repository — `pickle-ai-gw`, and already in it: `ec4f470` pulled on 2026-12-02, `tests/run-tests.sh` **794 PASS / 0 FAIL**. |
+
 ## 13차 — deliberately not taken
 
 | id | item | why not |
