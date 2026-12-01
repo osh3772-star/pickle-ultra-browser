@@ -520,6 +520,22 @@ Install configuration (sheet id, agent name) lives in
 
 ## Limits
 
+- **The line says the document's own HTTP status (na9 18차 P-61, ported
+  2026-12-01).** `open`/`read` now carry `http=<n>` when the site answered with
+  an error page (>= 400) — before this port the browser lane measured the status
+  and never printed it, so a site's 404/500 error page with real text came back
+  as `status=ok` with that text as the body. `--fail-http[=4xx|5xx|all]` makes it
+  fatal: `code=F-NOTFOUND` (404/410) or `code=F-SERVER` (the rest) with
+  `reason=status_<n>`. A 2xx/3xx line is byte-identical to before, and a more
+  specific verdict keeps its code (403 stays `F-IP`, 429 stays `F-RATE`).
+- **`open --diff` asks what changed, not for the whole tree (na9 18차 P-63,
+  ported 2026-12-01).** Together with `--no-nav` (read the document the tab
+  already holds) it prints only the lines that differ from the previous listing
+  of this document and this option set, and the verdict line carries
+  `diff=1 baseline=<0|1> added= removed= changed=` (`diff_truncated=` when the
+  change list was cut at 200 lines). A first diff, a different option set, or a
+  document the tab replaced without a listing in between answers with the whole
+  tree and says which case it is (`baseline=0`, `doc_changed=1`).
 - **Every list says when it was cut.** `open`'s element listing stops at
   `MAX_SNAPSHOT_ELEMENTS` (300) and the `%%REFS%%` line then says
   `refs=300 truncated=1 refs_cap=300` (plus a sentence on stderr) — `refs=` is the
