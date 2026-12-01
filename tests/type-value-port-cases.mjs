@@ -10,7 +10,10 @@
 //   3. a value longer than 80 units is printed 80 units and says value_cut=1;
 //   4. Korean 40 chars is neither cut nor short (UTF-16 policy, not a byte one);
 //   5. a cut never ends inside a surrogate pair (79 units, not 80 with a half);
-//   6. a password field is still refused before any value is read.
+//   6. a password field is still refused before any value is read;
+//   7. P-51 (na9 16차): the same block asks bin/type-field.mjs first, so a
+//      disabled field is refused (`notEditable`/`notEditableWhy`) and no value
+//      is read at all.
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,14 +36,15 @@ const block = m[1];
 const body = block.slice(block.indexOf('cat <<JSEOF') + 'cat <<JSEOF'.length);
 const pageScript = spawnSync(NODE, [tree + '/bin/value-facts.mjs', '--js'], { encoding: 'utf8' }).stdout.trim();
 
-const run = (kind, maxlength, sent) => {
+const run = (kind, maxlength, sent, extraField) => {
   const dir = mkdtempSync(join(tmpdir(), 'vtest-'));
   const code = body
     .replace(/\$\{REFJSON\}/g, JSON.stringify('#f'))
     .replace(/\$\{TEXTJSON\}/g, JSON.stringify(sent))
-    .replace(/\$\{VALUEJS\}/g, pageScript);
+    .replace(/\$\{VALUEJS\}/g, pageScript)
+    .replace(/\$\{TFJS\}/g, JSON.stringify(pathToFileURL(tree + '/bin/type-field.mjs').href));
   const script = `import vm from 'node:vm';
-const FIELD = { tagName: 'INPUT', type: '${kind}', value: '', maxlength: ${maxlength},
+const FIELD = { tagName: 'INPUT', type: '${kind}', value: '', maxlength: ${maxlength}${extraField ? ', ' + extraField : ''},
   getAttribute(n) { return n === 'autocomplete' ? null : null; },
   getAttributeNames() { return []; },
   scrollIntoView() {},
@@ -117,12 +121,29 @@ console.log(JSON.stringify({ extra: __EXTRA__, missing: __MISSING__ }));
   check(e.value === undefined, 'password:no-value', 'ok');
 }
 
-// ---- 6. wiring ---------------------------------------------------------------
+// ---- 6. P-51: a field that cannot take text is refused before any value ------
+{
+  const r = run('text', 0, 'nope', 'disabled: true');
+  const e = (r.got && r.got.extra) || {};
+  check(e.notEditable === 'input:disabled', 'disabled:token', String(e.notEditable) + ' ' + (r.err || ''));
+  check(e.notEditableWhy === 'disabled', 'disabled:why', String(e.notEditableWhy));
+  check(typeof e.notEditableNote === 'string' && e.notEditableNote.length > 0, 'disabled:note', 'the sentence is the module\'s');
+  check(e.value === undefined && e.valueLen === undefined, 'disabled:no-value', 'nothing was read');
+}
+{
+  const r = run('checkbox', 0, 'nope');
+  const e = (r.got && r.got.extra) || {};
+  check(e.notEditable === 'input:checkbox' && e.notEditableWhy === 'not_a_text_field', 'checkbox:token', String(e.notEditable));
+}
+
+// ---- 7. wiring ---------------------------------------------------------------
 {
   check(!/slice\(0, 80\)/.test(block), 'wire:no-inline-slice', /slice\(0, 80\)/.test(block) ? 'still cuts by hand' : 'the module owns the cap');
   check(/\$\{VALUEJS\}/.test(block), 'wire:injected', 'block takes the page binding from the module');
   check(/type_value_fields/.test(shell), 'wire:fields', 'run.sh prints value_len=…');
   check(/value-facts\.mjs" --meta/.test(shell), 'wire:note', 'run.sh asks the module for the sentence');
+  check(/\$\{TFJS\}/.test(block) && /type-field\.mjs/.test(shell), 'wire:editable', 'the block imports bin/type-field.mjs (P-51)');
+  check(/not_editable=\$NOTEDIT/.test(shell), 'wire:verdict', 'the refusal lands on the verdict line');
 }
 
 console.log('\n' + NP + ' PASS / ' + NF + ' FAIL');

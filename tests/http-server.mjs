@@ -72,6 +72,10 @@ const ROUTES = {
   '/value-form':      { status: 200, file: 'value-form.html' },
   // P-40: a page whose checkboxes/radios are the target of `check`.
   '/check-form':      { status: 200, file: 'check-form.html' },
+  // P-51 (na9 16차): fields that cannot take text, and fields that can.
+  '/typed-field':     { status: 200, file: 'typed-field.html' },
+  // P-52 (na9 16차): a link target longer than the listing's width.
+  '/href-long':       { status: 200, file: 'href-long.html' },
 };
 
 const server = createServer((req, res) => {

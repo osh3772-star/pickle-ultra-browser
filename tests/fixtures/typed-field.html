@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A field that cannot take text</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 24px; }
+  input, textarea, select, [contenteditable] { display: block; margin: 6px 0; }
+  #ce { min-height: 2em; border: 1px solid #999; padding: 4px; }
+</style>
+</head>
+<body>
+<p id="note">Fixture for the type refusal (P-51): controls that hold text, and controls that do not. Nothing here needs a network.</p>
+<h1>Text goes here, not there</h1>
+<input id="ok" type="text" aria-label="ordinary text">
+<textarea id="area" aria-label="a textarea"></textarea>
+<div id="ce" contenteditable="true" aria-label="a composer"></div>
+<input id="off" type="text" disabled aria-label="disabled text">
+<input id="ro" type="text" readonly value="fixed" aria-label="read only text">
+<input id="box" type="checkbox" aria-label="a checkbox">
+<input id="rad" type="radio" name="r" aria-label="a radio">
+<input id="file" type="file" aria-label="a file input">
+<input id="hidden" type="hidden" value="x">
+<select id="sel" aria-label="a select"><option value="a">A</option><option value="b">B</option></select>
+<div id="plain" aria-label="a plain div">plain</div>
+<button id="btn" type="button">A button</button>
+</body>
+</html>

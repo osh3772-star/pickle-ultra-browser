@@ -13,7 +13,8 @@
 #   tests/scroll-cases.mjs        scroll says what moved (P-47)
 #   tests/value-cases.mjs         the value rule and its page copy (P-48)
 #   tests/type-value-port-cases.mjs  the `type` block end to end (P-48)
-#   tests/mark-line-cases.mjs     the %%MARK%% line (P-49)
+#   tests/mark-line-cases.mjs     the %%MARK%% line (P-49, P-52 href_len=)
+#   tests/type-field-cases.mjs    can text go into this element (P-51, na9 16차)
 #
 # Exit 0 only when every one prints 0 FAIL.
 set -uo pipefail
@@ -48,6 +49,7 @@ run scroll "$NODE" "$HERE/scroll-cases.mjs" "$TREE"
 run value "$NODE" "$HERE/value-cases.mjs"
 run typevalue "$NODE" "$HERE/type-value-port-cases.mjs" "$TREE"
 run markline "$NODE" "$HERE/mark-line-cases.mjs" "$TREE"
+run typefield "$NODE" "$HERE/type-field-cases.mjs"
 
 echo "portcases: PASS=$NP FAIL=$NF"
 [ "$NF" -eq 0 ]

@@ -17,6 +17,8 @@
 #   P-48  type says when the page clamped the value (value_short=1, typed_len=) and
 #         when we cut the print (value_cut=1, value_len=), without splitting a
 #         surrogate pair.
+#   P-52  a link target the daemon had to cut says href_len= (na9 16차), and a
+#         short one prints exactly the bytes it always did.
 #   P-45  extract says how much of the list it returned (extract= total= truncated=
 #         limit=), and refuses a --limit outside 1..2000 before any browser work.
 set -uo pipefail
@@ -69,6 +71,16 @@ for i in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 BASE="http://127.0.0.1:$(cat "$T/port" 2>/dev/null)"
 R() { PU_SETTLE=${PL_SETTLE:-400} timeout 150 bash "$TREE/bin/run.sh" "$@" 2> "$T/err.txt"; }
 
+# ---- P-52: a cut link target says so (na9 16차) ---------------------------
+OUT=$(R open "$BASE/href-long"); RC=$?; L=$(line_of "$OUT")
+HREFCUT=$(printf '%s\n' "$OUT" | grep 'sel=#long ' | head -1)
+HREFOK=$(printf '%s\n' "$OUT" | grep 'sel=#short ' | head -1)
+HLEN=$(printf '%s' "$HREFCUT" | sed -n 's/.* href_len=\([0-9]*\).*/\1/p')
+if [ "$RC" = 0 ] && [ -n "$HLEN" ] && [ "${HLEN:-0}" -gt 300 ] && ! has "$HREFOK" 'href_len=' && has "$(cat "$T/err.txt")" 'href 가 300자에서 잘렸다'; then
+  ok p52-href "a 441-character address: href_len=$HLEN + stderr; the short one is unchanged"
+else
+  no p52-href "rc=$RC href_len=$HLEN cut=$(printf '%s' "$HREFCUT" | tail -c 80) err=$(head -1 "$T/err.txt")"
+fi
 # ---- P-46: the listing says when it stopped at the cap --------------------
 OUT=$(R open "$BASE/many-controls"); RC=$?; L=$(line_of "$OUT")
 if [ "$RC" = 0 ] && has "$OUT" '^%%REFS%% refs=300 truncated=1 refs_cap=300' && has "$L" 'refs=300 truncated=1 refs_cap=300' && has "$(cat "$T/err.txt")" '잘렸다'; then

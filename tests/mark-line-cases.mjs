@@ -57,6 +57,10 @@ const ELS = [
   { kind: 'input', text: 'I agree', type: 'checkbox', checked: false, valueLen: 2 },
   { kind: 'button', text: 'Send', disabled: true },
   { kind: 'select', text: undefined, valueLen: 2, value: 'ko' },
+  // P-52 (na9 16차): a link whose address the daemon had to cut says so, and a
+  // link that fits prints exactly the bytes it always did.
+  { kind: 'a', text: 'Continue', href: ('https://app.test/authorize?' + 'x'.repeat(400)).slice(0, 300), hrefLen: 427 },
+  { kind: 'a', text: 'Short', href: 'https://app.test/welcome', hrefLen: 23 },
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'mk-'));
@@ -84,8 +88,8 @@ let got = null;
 try { got = JSON.parse(r.stdout.trim().split('\n').pop()); } catch (e) { got = null; }
 if (!got) { no('mark:run', (r.stderr || 'no output').slice(0, 300)); } else {
   const L = got.lines.filter((l) => l.startsWith('%%MARK%%'));
-  if (L.length !== 7) console.log('   (stderr: ' + JSON.stringify(got.errs).slice(0, 300) + ')');
-  check(L.length === 7, 'mark:lines', 'n=' + L.length);
+  if (L.length !== 9) console.log('   (stderr: ' + JSON.stringify(got.errs).slice(0, 300) + ')');
+  check(L.length === 9, 'mark:lines', 'n=' + L.length);
   if (!L.length) { console.log('\n' + NP + ' PASS / ' + NF + ' FAIL'); process.exit(1); }
   check(/text_len=200 text_cut=1/.test(L[0]), 'mark:text-cut', L[0].slice(0, 90));
   check(/ type=text value_len=3/.test(L[1]), 'mark:value-len', L[1]);
@@ -94,13 +98,17 @@ if (!got) { no('mark:run', (r.stderr || 'no output').slice(0, 300)); } else {
   check(/ checked=0/.test(L[4]), 'mark:checked-0', L[4]);
   check(/ disabled=1/.test(L[5]), 'mark:disabled', L[5]);
   check(/ value_len=2/.test(L[6]), 'mark:select', L[6]);
+  check(L[7] === '%%MARK%% ref=e8 sel= tag=a href=' + ELS[7].href.slice(0, 300) +
+    ' href_len=' + String(ELS[7].hrefLen) + ' text="Continue"', 'mark:href-cut', L[7].slice(0, 70) + '… tail=' + L[7].slice(-40));
+  check(/\.test\/welcome text="Short"$/.test(L[8]) && !/href_len=/.test(L[8]), 'mark:href-fits', L[8]);
   check(/이름이 60자에서 잘렸다/.test(got.errs.join(' ')), 'mark:note', got.errs.join(' ').slice(0, 80));
+  check(/링크 1개의 href 가 300자에서 잘렸다/.test(got.errs.join(' ')), 'mark:href-note', got.errs.join(' ').slice(-90));
 }
 
 // ---- 1. the daemon's facts, from the real SNAPSHOT_SCRIPT --------------------
 {
   const ctrl = (o) => ({
-    tagName: o.tag || 'BUTTON', nodeType: 1, id: '', className: '', href: undefined,
+    tagName: o.tag || 'BUTTON', nodeType: 1, id: '', className: '', href: o.href,
     innerText: o.text || '', textContent: '', value: o.value, disabled: !!o.disabled,
     attrs: Object.assign({}, o.attrs || {}),
     getBoundingClientRect() { return { x: 0, y: 0, width: 10, height: 10 }; },
@@ -113,6 +121,8 @@ if (!got) { no('mark:run', (r.stderr || 'no output').slice(0, 300)); } else {
     ctrl({ tag: 'INPUT', value: 'secret', attrs: { type: 'password' } }),
     ctrl({ tag: 'SELECT', value: 'ko' }),
     ctrl({ tag: 'INPUT', value: '', attrs: { type: 'text' } }),
+    ctrl({ tag: 'A', text: 'Continue', href: 'https://app.test/authorize?' + 'x'.repeat(300) }),
+    ctrl({ tag: 'A', text: 'Short', href: 'https://app.test/welcome' }),
   ];
   const ctx = { document: { querySelectorAll: () => els, title: 't' }, window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) }, location: { href: 'http://x.test/' } };
   const res = new Function('document', 'window', 'location', 'return ' + snapSrc)(ctx.document, ctx.window, ctx.location);
@@ -121,6 +131,8 @@ if (!got) { no('mark:run', (r.stderr || 'no output').slice(0, 300)); } else {
   check(it[1].value === undefined && it[1].valueLen === undefined, 'daemon:password-value', 'valueLen=' + it[1].valueLen);
   check(it[2].valueLen === 2, 'daemon:select-len', 'valueLen=' + it[2].valueLen);
   check(it[3].valueLen === 0 && it[3].value === undefined, 'daemon:empty-len', 'valueLen=' + it[3].valueLen);
+  check(it[4].hrefLen === els[4].href.length && it[4].href.length === 300, 'daemon:hrefLen', 'hrefLen=' + it[4].hrefLen + ' cut=' + it[4].href.length);
+  check(it[5].hrefLen === els[5].href.length && !(/href_len/.test(it[5].href)), 'daemon:href-full', 'hrefLen=' + it[5].hrefLen);
 }
 
 // ---- 5. wiring ---------------------------------------------------------------
