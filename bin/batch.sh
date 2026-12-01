@@ -5,11 +5,13 @@
 #
 # Usage: batch.sh <steps-file>
 #   Steps file, one step per line (blank lines and # comments are skipped):
-#     warm
-#     keep | resume | stop
-#     read  [--lean|--fp] <url>
-#     open  [--lean|--fp] <url>
-#     js    <script-file>
+#     warm                              인자 없음
+#     keep | resume | stop              인자 없음
+#     read  <url>                       URL 하나 (나머지 옵션은 run.sh 문법)
+#     open  <url>                       URL 하나
+#     js    <script-file>               파일 하나
+#   A step that breaks its own shape is a failed step (RC=1), not a shortened one
+#   (P-72): `warm extra`, `js a b`, `read` with no URL.
 #   Each step's stdout is passed through, preceded by a header line:
 #     %%BATCH-STEP%% <n> <step text>
 #   Final line:
@@ -35,10 +37,29 @@ while IFS= read -r line || [ -n "$line" ]; do
   set -- $line
   cmd="${1:-}"; shift || true
   RC=0
+  # The step's own grammar (P-72 port, na9 19차 2026-12-02): a session step takes
+  # nothing, `js` one file, `read`/`open` a URL. Before this guard `warm extra`
+  # ran, `js a b` dropped `b`, and `read` with no URL failed a step later with
+  # run.sh's usage text under a header that said nothing about the shape.
   case "$cmd" in
-    read|open) "$HERE/run.sh" "$cmd" "$@" || RC=$? ;;
-    js)        "$HERE/run.sh" -f "${1:?js step needs a script file}" || RC=$? ;;
-    warm|keep|resume|stop) "$HERE/run.sh" "$cmd" || RC=$? ;;
+    read|open)
+      if [ $# -lt 1 ]; then
+        echo "batch.sh: step $N: $cmd 단계는 URL 하나가 필요하다" >&2; RC=1
+      else
+        "$HERE/run.sh" "$cmd" "$@" || RC=$?
+      fi ;;
+    js)
+      if [ $# -ne 1 ]; then
+        echo "batch.sh: step $N: js 단계는 스크립트 파일 하나만 받는다 (받은 인자 $#)" >&2; RC=1
+      else
+        "$HERE/run.sh" -f "$1" || RC=$?
+      fi ;;
+    warm|keep|resume|stop)
+      if [ $# -ne 0 ]; then
+        echo "batch.sh: step $N: $cmd 단계는 인자를 받지 않는다 (받은 인자 $#: $*)" >&2; RC=1
+      else
+        "$HERE/run.sh" "$cmd" || RC=$?
+      fi ;;
     *) echo "batch.sh: unknown step: $cmd" >&2; RC=1 ;;
   esac
   if [ $RC -eq 0 ]; then OK=$((OK+1)); else FAIL=$((FAIL+1)); fi
