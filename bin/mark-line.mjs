@@ -1,4 +1,4 @@
-// mark-line.mjs — what one `%%MARK%%` line of an `open` listing says (P-49).
+// mark-line.mjs — what one `%%MARK%%` line of an `open` listing says (P-49, P-52).
 //
 // The listing is the caller's map of the page: `ref=`, a copyable path, and what
 // the element says. Until now the line carried only the NAME (folded, then cut
@@ -20,10 +20,16 @@
 // and how long it is (`value_len=`), because a value printed into a line is a
 // value in a log.
 //
-// Shape compatibility: everything this module adds comes AFTER `text="…"`, and
-// a caller that sees none of the new fields is looking at a listing from an
-// older build (or a page that measured nothing to say) — the old line is
-// byte-for-byte what it was.
+// width (P-52, na9 16차 2026-12-01): `href=` used to be cut at 300 by the daemon
+// with nothing on the line to say so, and a cut address still parses as a URL —
+// so a caller that copied it opened a different page. A cut address now carries
+// `href_len=` and the sentence to stderr says how many were cut.
+//
+// Shape compatibility: everything this module adds from `text="…"` onward comes
+// AFTER it, and a caller that sees none of the new fields is looking at a listing
+// from an older build (or a page that measured nothing to say) — the old line is
+// byte-for-byte what it was. `href=` moves into hrefPrefix() for the same reason:
+// one place owns the width, and a link whose address fits prints the old bytes.
 
 // The width of the name in the listing. One number: the daemon keeps its own
 // wider cut (120) only so the payload stays small, and reports the TRUE length
@@ -38,6 +44,31 @@ const CANDIDATES = [
 ];
 
 const fold = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+
+// The width of a link target in the listing. The daemon cuts at the same number
+// in its page script and sends the TRUE length (hrefLen); this module owns what
+// the line says about it, so there is no second copy of the cut in run.sh.
+//
+// Why a link target needs this at all (P-52, na9 16차 2026-12-01): `href=` is the
+// one field a caller COPIES — into a later `open`, into a report, into a fetch. A
+// cut URL looks exactly like a whole one (a signed/authorize URL still starts
+// with https:// and still parses), so a silent cut sends the caller to a
+// different page and nothing in the log says why. The listing hands out the
+// listing's width; the wider read (extract, whose href cap is 500 and whose rows
+// carry cut=) is named in the sentence to stderr.
+export const HREF_CAP = 300;
+
+// hrefPrefix(item) -> '' or ' href=<value>[ href_len=<true length>]'
+//   href_len= is printed ONLY when the value was cut: a line for a link whose
+//   address fits is byte-for-byte what it was before this field existed.
+export function hrefPrefix(item) {
+  const it = item || {};
+  const href = String(it.href == null ? '' : it.href);
+  if (!href) return '';
+  const measured = it.hrefLen;
+  const len = Number.isFinite(measured) && measured >= 0 ? Math.max(Number(measured), href.length) : href.length;
+  return ' href=' + href + (len > href.length ? ' href_len=' + len : '');
+}
 
 // markText(item, cap) -> { text, len, cut, from }
 // `text` is what the line prints, `len` the full length of the same string
@@ -86,7 +117,7 @@ export function markFields(item, mark) {
 // no second copy of the truncation rule in run.sh.
 export function markLine(item, prefix) {
   const m = markText(item);
-  return String(prefix || '') + ' text="' + m.text + '"' + markFields(item, m);
+  return String(prefix || '') + hrefPrefix(item) + ' text="' + m.text + '"' + markFields(item, m);
 }
 
 // A sentence for stderr, when the listing cut something and a reader would
@@ -94,18 +125,28 @@ export function markLine(item, prefix) {
 export function markNote(items) {
   const it = items || [];
   let cut = 0; let longest = 0;
+  let hrefCut = 0; let hrefLongest = 0;
   for (const item of it) {
     const m = markText(item);
     if (m.cut) { cut += 1; longest = Math.max(longest, m.len); }
+    const hp = hrefPrefix(item);
+    if (hp.indexOf(' href_len=') > 0) {
+      hrefCut += 1;
+      hrefLongest = Math.max(hrefLongest, Number(String(hp).split(' href_len=')[1]) || 0);
+    }
   }
-  if (!cut) return '';
-  return '요소 ' + cut + '개의 이름이 ' + TEXT_CAP + '자에서 잘렸다 (가장 긴 이름 ' + longest +
-    '자) — text_len= 이 실제 길이이고, 전체 이름이 필요하면 open 의 스냅샷 줄을 읽어라';
+  const parts = [];
+  if (cut) parts.push('요소 ' + cut + '개의 이름이 ' + TEXT_CAP + '자에서 잘렸다 (가장 긴 이름 ' + longest +
+    '자) — text_len= 이 실제 길이이고, 전체 이름이 필요하면 open 의 스냅샷 줄을 읽어라');
+  if (hrefCut) parts.push('링크 ' + hrefCut + '개의 href 가 ' + HREF_CAP + '자에서 잘렸다 (가장 긴 주소 ' + hrefLongest +
+    '자) — href_len= 이 실제 길이이고, 이 주소를 그대로 열지 마라: 전체 주소는 extract 의 href 로 받아라(잘린 행은 cut=)');
+  return parts.join(' · ');
 }
 
 // --- CLI (debugging, and the cases' cross-check) -----------------------------
 //   node bin/mark-line.mjs --text 'a long label' [--len 200]
 //   node bin/mark-line.mjs --item '{"tag":"input","type":"password","valueLen":0}'
+//   node bin/mark-line.mjs --item '{"tag":"a","href":"https://…","hrefLen":402}'
 if (process.argv[1] && process.argv[1].endsWith('mark-line.mjs')) {
   const arg = (name) => {
     const i = process.argv.indexOf(name);

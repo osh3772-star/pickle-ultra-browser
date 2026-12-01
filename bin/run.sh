@@ -15,13 +15,15 @@ usage() {
 run.sh <cmd>
   open <url>                  페이지 열기: 접근성 스냅샷 + %%MARK%%(ref·selector) + 판정 줄
                               %%REFS%% refs=<n> [truncated=1 refs_cap=300] — 목록이 상한에서 잘렸으면 말한다
-                              %%MARK%% 줄은 잰 사실을 싣는다: tag= [href=] text="…" [type=] [value_len=] [checked=] [disabled=]
+                              %%MARK%% 줄은 잰 사실을 싣는다: tag= [href=[href_len=]] text="…" [type=] [value_len=] [checked=] [disabled=]
                               이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
+                              링크 주소가 300자에서 잘렸으면 href_len= — 그 주소를 그대로 열지 마라
   read <url>                  본문 읽기: 텍스트 + 판정 줄
   open|read ... --compact     스냅샷 접기: 자식 텍스트 하나를 부모 줄로 (`role: text`)
   open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
   click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
   type <url> <ref|css> <txt>  일반 텍스트 입력 (p.type, 비밀번호 필드는 거부)
+                              글자를 받지 않는 칸은 거부한다: not_editable=<tag>:<why> (F-SELECTOR)
                               value="…"(80단위) 뒤에 value_len= [value_cut=1] [typed_len=] [value_short=1]
   check <url> <ref|css> [--off] [--wait-ms N]   체크박스/라디오를 원하는 상태로 맞춘다 (기본 on)
                               지금 상태를 먼저 읽고, 다를 때만 한 번 누르고, 다시 읽어 말한다
@@ -436,9 +438,12 @@ $CSSPATHFN
     // was cut says `text_len=… text_cut=1`, and `type=`/`value_len=`/`checked=`/
     // `disabled=` come from the listing instead of being measured and dropped.
     // A field's VALUE is never printed — only whether it holds one and how long.
+    // P-52 (na9 16차, 2026-12-01): `href=` moved into the module for the same
+    // reason — a link target cut at 300 says `href_len=` instead of passing a
+    // prefix off as the whole address.
     const __ml = await import($(jstr "file://$HERE/mark-line.mjs"));
     for (const it of (__el.elements || [])) {
-      const __prefix = '%%MARK%% ref=' + it.id + ' sel=' + (__paths[it.id] || '') + ' tag=' + it.kind + (it.href ? ' href=' + it.href : '');
+      const __prefix = '%%MARK%% ref=' + it.id + ' sel=' + (__paths[it.id] || '') + ' tag=' + it.kind;
       console.log(__ml.markLine(it, __prefix));
     }
     if ((__el.elements || []).length) { const __mn = __ml.markNote(__el.elements); if (__mn) console.error(__mn); }
@@ -613,18 +618,34 @@ JSEOF
         # What the page holds after typing, and how much of it we print: one rule
         # for the readback (P-48). The page measures; the shell only prints.
         VALUEJS=$(node "$HERE/value-facts.mjs" --js 2>/dev/null || true)
+        TFJS=$(jstr "file://$HERE/type-field.mjs")
         ACTIONJS=$(cat <<JSEOF
   Object.assign(__EXTRA__, { target: ${REFJSON} });
   ${VALUEJS}
+  // The editable rule lives in bin/type-field.mjs (P-51, na9 16차 2026-12-01):
+  // one file, and the cases run it. A disabled/read-only field, or a control
+  // that holds no text, is refused BEFORE anything is typed — Blink drops an
+  // insert into those without an error, so the call used to end status=ok with
+  // whatever the page already held (measured here 2026-12-01: #off → ok,
+  // value_short=1 "the page cut it to 0 of 4"; #box → ok, value="on").
+  const __tf = await import(${TFJS});
   await p.elements().catch(() => ({}));
   const __f = await p.evaluate((t) => {
     const e = /^e\\d+$/.test(t) ? document.querySelector('[data-pu-id="' + t + '"]') : document.querySelector(t);
     if (!e) return null;
     e.scrollIntoView({ block: 'center' });
-    return { type: String(e.type || '').toLowerCase(), ac: String(e.getAttribute('autocomplete') || '').toLowerCase(), tagId: e.getAttribute('data-pu-id') || null };
+    // The facts the editable rule needs, read in the SAME round trip as the
+    // password check: one page read, two rules, no second navigation window.
+    return { type: String(e.type || '').toLowerCase(), ac: String(e.getAttribute('autocomplete') || '').toLowerCase(), tagId: e.getAttribute('data-pu-id') || null,
+      tag: String(e.tagName || '').toLowerCase(), disabled: e.disabled === true, readOnly: e.readOnly === true, contentEditable: e.isContentEditable === true };
   }, ${REFJSON});
+  const __td = __f ? __tf.typeTarget(__f) : null;
   if (!__f) { __MISSING__ = 'selector_not_found'; }
   else if (__f.type === 'password' || __f.ac === 'current-password' || __f.ac === 'new-password') { __EXTRA__.refused = 'password_field'; }
+  else if (__td && !__td.ok) {
+    __EXTRA__.notEditable = __td.token; __EXTRA__.notEditableWhy = __td.reason;
+    __EXTRA__.notEditableNote = __tf.typeNote(__td);
+  }
   else {
     await p.type(/^e\\d+$/.test(${REFJSON}) ? ${REFJSON} : { selector: ${REFJSON} }, ${TEXTJSON}, { clear: true });
     await new Promise(r => setTimeout(r, 300));
@@ -849,6 +870,20 @@ EOF
     if [ -n "$REFUSED" ]; then
       echo "run.sh: 비밀번호 필드는 이 빌드가 채우지 않는다 — 내장 브라우저 + vault 몫" >&2
       result_line "$ACT" fail F-AUTH "$NCHARS" builtin-browser-vault "url=$FINALURL"
+      exit 1
+    fi
+    # A field that cannot take text is a refusal that NAMES itself (P-51, na9 16차
+    # 2026-12-01): the rule is bin/type-field.mjs, so the vocabulary of reasons
+    # lives there and not here. It is judged before the page's L1 code, because
+    # "nothing was typed" is the fact the caller acted on — the page's emptiness
+    # is a side effect of it.
+    NOTEDIT=$(jget "$META" notEditable)
+    NOTEDITWHY=$(jget "$META" notEditableWhy)
+    if [ -n "$NOTEDIT" ]; then
+      NOTEDITNOTE=$(jget "$META" notEditableNote)
+      if [ -n "$NOTEDITNOTE" ]; then echo "run.sh: $NOTEDITNOTE" >&2
+      else echo "run.sh: 입력할 수 없는 필드 ($NOTEDIT)" >&2; fi
+      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURL not_editable=$NOTEDIT${NOTEDITWHY:+ why=$NOTEDITWHY}"
       exit 1
     fi
     if [ "$CODE" != "-" ]; then
