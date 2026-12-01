@@ -74,6 +74,28 @@ if command -v awk >/dev/null 2>&1; then ok "awk" "$(command -v awk)"
 elif command -v mawk >/dev/null 2>&1; then warn "awk" "awk missing but mawk is present — pu-config links it; elapsed_s may be blank"
 else bad "awk" "neither awk nor mawk — elapsed_s stays blank (bootstrap installs mawk)" 0; fi
 
+# --- process slots (P-56, na9 17차 2026-12-01) ------------------------------
+# A host that is out of process slots (RLIMIT_NPROC) fails a launch with
+# "pthread_create: Resource temporarily unavailable" or "Cannot fork", and the
+# command that was running answers F-NET / F-JS — which reads like a defect of
+# this tree. The two numbers are this uid's thread count and the Max processes
+# limit; the rule that turns them into a verdict lives in bin/procs-budget.mjs,
+# so nothing here decides a threshold. Never a critical failure: a busy host is
+# a condition to report, not a broken install.
+if command -v node >/dev/null 2>&1 && [ -f "$HERE/procs-budget.mjs" ]; then
+  PROC_LINE="$(node "$HERE/procs-budget.mjs" --doctor 2>/dev/null || true)"
+  PROC_LEVEL="$(printf '%s' "$PROC_LINE" | cut -f1 || true)"
+  PROC_TEXT="$(printf '%s' "$PROC_LINE" | cut -f2- || true)"
+  case "${PROC_LEVEL:-}" in
+    PASS) ok "procs" "${PROC_TEXT:-process slots available}" ;;
+    WARN) warn "procs" "${PROC_TEXT:-this host is tight on process slots}" ;;
+    SKIP) skip "procs" "${PROC_TEXT:-not measurable on this host}" ;;
+    *)    skip "procs" "the process budget could not be computed (bin/procs-budget.mjs)" ;;
+  esac
+else
+  skip "procs" "node not found — the budget is computed by bin/procs-budget.mjs"
+fi
+
 # --- Chromium ---------------------------------------------------------------
 CHROME_BIN=""
 if CHROME_BIN="$(pu_resolve_chrome 2>/dev/null)" && [ -n "$CHROME_BIN" ]; then
