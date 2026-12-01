@@ -677,7 +677,12 @@ var SNAPSHOT_SCRIPT = `(() => {
     if (label) { item.label = String(label).slice(0, 120); item.labelLen = String(label).replace(/\\s+/g, ' ').trim().length; }
     const placeholder = el.getAttribute('placeholder');
     if (placeholder) { item.placeholder = String(placeholder).slice(0, 120); item.placeholderLen = String(placeholder).replace(/\\s+/g, ' ').trim().length; }
-    if (el.tagName === 'A' && el.href) item.href = el.href.slice(0, 300);
+    // P-52 (na9 16\uCC28, 2026-12-01): the link target is cut for the payload, but its
+    // TRUE length is sent too. bin/mark-line.mjs turns that into href_len=, so a
+    // caller that copies href= knows the address it got is a prefix (a 300-char
+    // cut of an OAuth or signed URL still looks like a URL and opens a different
+    // page).
+    if (el.tagName === 'A' && el.href) { item.href = String(el.href).slice(0, 300); item.hrefLen = String(el.href).length; }
     // A field's value is NOT listed (P-49): only whether it holds one and how
     // long it is. The value of a filled form field is the caller's data, and a
     // card/PIN number would become a value in a log \u2014 value_len=0 is a measured
