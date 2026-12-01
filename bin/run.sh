@@ -19,6 +19,7 @@ run.sh <cmd>
                               이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
                               링크 주소가 300자에서 잘렸으면 href_len= — 그 주소를 그대로 열지 마라
   read <url>                  본문 읽기: 텍스트 + 판정 줄
+  open|read ... -- <url>      '-' 로 시작하는 값은 -- 뒤에 둔다 (모르는 옵션·둘째 URL 은 exit 2, 브라우저 전)
   open|read ... --no-nav      다시 열지 않고 탭이 지금 들고 있는 문서로 답한다
   open <url> --diff --no-nav  이 문서·이 옵션의 직전 목록과 달라진 줄만 (목록은 내지 않는다)
                               판정 줄: diff=1 baseline=<0|1> [added=] [removed=] [changed=] [diff_truncated=]
@@ -407,6 +408,29 @@ print(code)'; }
 SETTLE_MS=${PU_SETTLE_MS:-4000}
 [ "${PU_SETTLE:-}" = "0" ] && SETTLE_MS=0
 
+# An option a command does not take is REFUSED, not swallowed (P-69 port, na9
+# 19차 2026-12-02). Before this guard `read <url> --leann` read the page with the
+# filter off and said nothing — the caller thought it had a filtered answer —
+# and `read --leann <url>` made `--leann` the URL. The refusal happens before a
+# browser, a state directory or a socket, the same place --depth's integer check
+# refuses.
+opt_refuse() { # lane, arg, [받는 옵션 안내]
+  local lane="$1" arg="$2" hint="${3:-}"
+  echo "run.sh: ${lane}: 알 수 없는 옵션 ${arg}${hint:+ — 이 명령이 받는 옵션은 ${hint} 뿐이다}. '-' 로 시작하는 값은 -- 뒤에 두라" >&2
+  exit 2
+}
+# Nothing beyond the lane's own positionals: an extra argument was silently
+# dropped before this guard, and a stray flag read as "the command ran".
+refuse_extra() { # lane, args...
+  local lane="$1"; shift
+  if [ $# -eq 0 ]; then return 0; fi
+  case "${1:-}" in
+    -*) opt_refuse "$lane" "$1" ;;
+  esac
+  echo "run.sh: ${lane}: 인자가 너무 많다 — 이 명령이 받는 것보다 많이 줬다 (usage: run.sh --help)" >&2
+  exit 2
+}
+
 # ---------------------------------------------------------------- read / open
 if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   MODE=$1; shift
@@ -439,10 +463,20 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
       # thing a caller wanted to see, and its body is the answer then.
       --fail-http) FAILHTTP=all; shift ;;
       --fail-http=*) FAILHTTP=${1#--fail-http=}; shift ;;
+      # `--`: everything after it is a positional value, even when it begins
+      # with a dash.
+      --) shift; while [ $# -gt 0 ]; do ARGS+=("${1:-}"); shift; done ;;
+      # An unknown option is refused here, before the URL is read: a flag this
+      # lane does not know must not become the URL (it did: goto("--leann")).
+      -*) opt_refuse "$MODE" "$1" '--compact --depth N --no-nav --diff --fail-http' ;;
       *) ARGS+=("${1:-}"); shift ;;
     esac
   done
   if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
+  if [ $# -gt 1 ]; then
+    echo "run.sh: ${MODE}: 인자가 너무 많다 (URL 하나만) — usage: run.sh ${MODE} [옵션] <url>" >&2
+    exit 2
+  fi
   URL=${1:?usage: run.sh open|read [--compact] [--depth N] [--no-nav] [--diff] [--fail-http[=4xx|5xx|all]] <url>}
   if [ "$DIFF" = 1 ]; then
     # Both refusals happen before a browser, a state directory or a request: an
@@ -722,7 +756,10 @@ case "${1:-}" in
     ACTIONJS=''
     case "$ACT" in
       click)
+        if [ "${1:-}" = "--" ]; then shift; fi
         REF=${1:?usage: run.sh click <url> <ref|css-selector>}
+        shift
+        refuse_extra click "$@"
         REFJSON=$(jstr "$REF")
         ACTIONJS=$(cat <<JSEOF
   Object.assign(__EXTRA__, { target: ${REFJSON} });
@@ -743,8 +780,13 @@ JSEOF
         )
         ;;
       type)
+        if [ "${1:-}" = "--" ]; then shift; fi
         REF=${1:?usage: run.sh type <url> <ref|css-selector> <text>}
-        TEXT=${2:?usage: run.sh type <url> <ref|css-selector> <text>}
+        shift
+        if [ "${1:-}" = "--" ]; then shift; fi
+        TEXT=${1:?usage: run.sh type <url> <ref|css-selector> <text>}
+        shift
+        refuse_extra type "$@"
         REFJSON=$(jstr "$REF"); TEXTJSON=$(jstr "$TEXT")
         # What the page holds after typing, and how much of it we print: one rule
         # for the readback (P-48). The page measures; the shell only prints.
@@ -852,8 +894,14 @@ JSEOF
         )
         ;;
       scroll)
+        if [ "${1:-}" = "--" ]; then shift; fi
         N=${1:-5}
-        case "$N" in ''|*[!0-9]*) N=5 ;; esac
+        if [ $# -gt 0 ]; then shift; fi
+        # A count this lane cannot read is refused, not quietly read as 5:
+        # `scroll <url> --down` used to scroll five times and say nothing about
+        # the flag (P-69).
+        case "$N" in ''|*[!0-9]*) echo "run.sh: scroll: 인자는 스크롤 횟수(정수)다 — 받은 값: $N" >&2; exit 2 ;; esac
+        refuse_extra scroll "$@"
         ACTIONJS=$(cat <<JSEOF
   // Every step is measured where it happens (P-47, 2026-11-30): a scroll that
   // did not move the window used to answer like one that did, and the usual
@@ -876,7 +924,18 @@ JSEOF
         )
         ;;
       shot)
+        if [ "${1:-}" = "--" ]; then shift; fi
         OUTPNG=${1:?usage: run.sh shot <url> <out.png>}
+        shift
+        # shot is viewport only in this build: --full/--clip/--ref/--tile were
+        # never taken (P-39/P-62). A caller who asks for one must hear that, not
+        # get a viewport PNG that reads like the tall page.
+        case "${1:-}" in
+          --full*|--clip*|--ref*|--tile*)
+            echo "run.sh: shot: ${1} 은 이 빌드에 없다 — shot 은 뷰포트 한 장만 저장한다 (--full/--clip/--ref/--tile 미이식)" >&2
+            exit 2 ;;
+        esac
+        refuse_extra shot "$@"
         case "$OUTPNG" in /*) ;; *) OUTPNG="$PWD/$OUTPNG" ;; esac
         PNGJSON=$(jstr "$OUTPNG")
         ACTIONJS=$(cat <<JSEOF
