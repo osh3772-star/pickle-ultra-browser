@@ -1,11 +1,14 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
 patch from that drop does not apply as a whole. What follows is the record of
 what was taken from it, feature by feature, and why the rest was not — so the
 next person does not re-litigate it, and so nothing below is claimed that the
-code does not do.
+code does not do. The 17차 comparison (2026-12-01) is at the bottom:
+their patch is again cumulative from `11ebd44`, its pure delta over 16차 is
+28 files (+2,681 −172), and `git apply --check` against `4d4b50d` refuses
+34 files outright (39 more already exist here).
 
 ## 10차 drop: four A-tier items
 
@@ -148,8 +151,41 @@ measured here on 2026-12-01.
 |---|---|
 | `commit_missing` branch (`recover=`/`recover_reason=`/`eagain_delta=`/`rlimit_mode=ttl`) | The smallest piece of it is `bin/recover-plan.mjs` (a pure rule), but the signal it rules on comes from `nav-diag` capture, `starve-marker` and `_withSessionRetry` — none of which exist here (13차 "not taken"). It is also unproven on their side: 4 rounds of their own repro rig reproduced `commit_missing` **0 times**; the rule is advisory (“자문안”), and `rlimit_mode=ttl` stays off by default for the same reason. Porting a rule whose trigger this tree cannot produce would add a field that always prints `no_signal`. |
 | `ai-gw` Gemini adapter fixes (`447eae8`) | Another repository (`pickle-ai-gw`), not this tree. |
-| the invalid-CSS-selector observation (`div[[` → `F-NET`, should be `F-SELECTOR reason=invalid_selector`) | True here too (this tree answers `F-NET` for the same reason: the page script throws and the client exits non-zero). Filed as a next-round candidate, not taken in this port. |
+| the invalid-CSS-selector observation (`div[[` → `F-NET`, should be `F-SELECTOR reason=invalid_selector`) | True here too (this tree answers `F-NET` for the same reason: the page script throws and the client exits non-zero). ~~Filed as a next-round candidate, not taken in this port.~~ **Taken in the 17차 port (2026-12-01)** — see below. |
 | their `dist/`, `skills/`, `port-queue.md`/`notes.md`, their four new suites as files | Always rebuilt / not this tree's format / runner internals. |
+
+## 17차 drop (2026-12-01): five items — four taken, one held
+
+The pure 17차 delta (their tree minus their 16차) is 28 files, +2,681 −172;
+`dist/` accounts for 2 files of it and their own runner internals for the rest.
+`git apply --check` of `17차-changes.patch` against `4d4b50d` refuses 34 files
+(`patch does not apply`) and 39 more `already exist`, so — as in every round —
+the items were wired by hand into this tree and re-verified here.
+
+| id | feature | where | how it was verified (2026-12-01) |
+|---|---|---|---|
+| P-54 | the daemon-start lock could be read as stale mid-start: the winner waits up to 15s for the socket without touching the lock, and the stale rule is exactly 15s — a second client could steal the lock and spawn a second daemon on the same socket and profile. `bin/vault-login.mjs` already refreshed its hold; `bin/cdp-client.mjs` was the file that missed it | `bin/cdp-client.mjs` (`utimesSync` heartbeat every ~2s inside the wait loop; one import) | `tests/test-start-lock.sh` (upstream file, verbatim) **7/0** here — including `lock-fresh` (max observed age 2,016ms over a 6s start vs the 15,000ms rule) and `lock-parity` (both holders refresh). On the UNPORTED tree the same suite runs **5/2** (`lock-fresh` measured 5,047ms, `lock-parity` cdp-client=0), i.e. the defect reproduces here |
+| P-56 | nothing answered "will a browser launch work right now?" before one was tried; a host out of process slots dies with `pthread_create EAGAIN` / `Cannot fork`, which the command reports as F-NET/F-JS — the same class of wrong name this tree keeps removing | `bin/procs-budget.mjs` (new; thresholds NEED=150 one Chrome tree, SPARE=40 daemon+suite), `bin/doctor.sh` (a `procs` check that can WARN but never FAIL) | `tests/test-doctor-procs.sh` (upstream, verbatim) **17/0**; `tests/procs-cases.mjs` **56/0**. Measured live on this host (RLIMIT_NPROC=256 confirmed): idle `verdict=ok used=23 free=233`, with daemon+Chrome alive `used=166 free=90` → `WARN starve` — the check sees the real condition and names `bin/run.sh stop` as the lever |
+| P-58 | the element listing said nothing about what it left out or about the addresses it offers: a control hidden behind a collapsed section was simply absent, and a `sel=` pasted from the list could resolve to a different element (an id used twice, a path cut at the 6-level cap) | `bin/refs-line.mjs` (`not_shown=`/`sel_dup=`/`sel_cut=`, zero-omitted; the count rule `selCounts()` — upstream counts in the daemon walk, this tree builds `sel=` in the shell's page script, so the RULE is shared instead of the walk), `bin/cdp-daemon.mjs` (`notShown` in SNAPSHOT_SCRIPT, `<input type=hidden>` not counted), `bin/run.sh` (`__csspi` returns {path,id,cut}, id-use census, verdict fields, stderr sentence) | `tests/refs-cap-port-cases.mjs` **30/0** (up from 14: hidden-not-listed 3 + not-counted hidden input, order preserved so older parsers keep their bytes, selCounts rule, the %%REFS%% line end-to-end with `refs=3 not_shown=2 sel_dup=2 sel_cut=1`). Live on a fixture with 2 hidden + 2 dup-id + 1 deep-cut controls: `%%REFS%% refs=5 not_shown=2 sel_dup=2 sel_cut=1` + the sentence, every `sel=` column unchanged, warm `elapsed_s=4.8` before vs `4.8` after |
+| P-59+57 | `--help`/usage did not name the listing's fields or the new facts, so the note's advice pointed at flags a reader could not find | `bin/run.sh` usage (the `%%REFS%%` line names all five fields; `type` names `F-SELECTOR reason=invalid_selector`) | grep-locked by `tests/refs-cap-port-cases.mjs` (`shell:verdict`, the note paths) and `tests/sel-error-cases.mjs` |
+| sel-name | a selector that is not CSS (`div[[`) threw inside `evaluate` and reached run.sh as a bare non-zero exit → `code=F-NET` (filed as a next-round candidate in the 16차 table) | `bin/sel-error.mjs` (new; the predicate + the sentence, one author), `bin/cdp-daemon.mjs` (`evaluate` names the throw `invalid_selector:`), `bin/run.sh` (the mutating failure branch answers `F-SELECTOR reason=invalid_selector`; rc=124 stays F-TIMEOUT) | `tests/sel-error-cases.mjs` **19/0** (both Chrome spellings, page errors and network errors NOT named, one call site); `tests/test-selname.sh` **8/0** end-to-end through run.sh with a fake daemon (`fake-daemon.mjs` gained `--mode err --err-text`), including the positive control (an ordinary daemon error still answers `F-NET`). Live on `4d4b50d` before the port: `click … 'div[['` → `code=F-NET elapsed_s=6.6` (reproduced); after: `code=F-SELECTOR reason=invalid_selector elapsed_s=4.8` + the sentence; `click '#ok-btn'` still `status=ok` |
+
+### 17차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| P-60 `click --file` (`files_ignored=` / `files_why=`, `bin/click-files.mjs`, the live suite `clickfileslive`) | This tree has no `--file` flag and no form-post click path: `click` dispatches CDP `Input.*` mouse events and never submits a form, so there are no bytes to attach and nothing for `files_ignored=` to report. The flag was 13차 "not taken" (`upload`, same reasoning) and nothing has changed. Porting it would add a module that answers a question no command here can ask. |
+| `shot --full` band upgrade (`bin/shot-bands.mjs`, `fixed_hidden=`/`grow=`/`late_imgs=`/`mut=`) | This tree has no `shot --full` (13차 "not taken": viewport evidence is enough for CAPTCHA/receipt shots). The band work is an upgrade **on top of** that command — the 17차 diff for it is `bin/shot-bands.mjs` + a 167-line rewrite of the band loop in their `cdp-daemon.mjs`, machinery this tree does not have. Their `bin/png-tile.mjs` rework is itself deferred to their 18차, so even upstream does not ship the memory streaming yet. Revisit together with P-39 `shot --full/--clip/--ref` if tall-page evidence ever becomes a real need. |
+| `ai-gw` `reask` (`lib/reask.mjs`, push `e436f0c`) | Another repository (`pickle-ai-gw`), not this tree — and already in ours (`pickle-ai-gw` is ahead: our `c536ecc` contains their `e436f0c`). |
+| their `dist/` bundles, their four new suites as files, `port-queue.md`/`notes.md` | Always rebuilt here (`bin/build-dist.mjs`, esbuild 0.24.0 — 0.28 output differs, see below) / re-hosted in this tree's runner / not this tree's format. |
+
+A note on esbuild: their 17차 built `dist/` with esbuild 0.28; rebuilding this
+tree's six bundles with 0.28 produces a `__esm` wrapper change in every bundle
+(same semantics). The tree's bundles stay on esbuild 0.24.0 output, which is
+what `f985b0b` shipped; only `dist/cdp-daemon.mjs` and `dist/cdp-client.mjs`
+carry this port's code (+33/−3 and +9/−1). Both were run live: the dist daemon
+answers `notShown=2` from the fixture and names `invalid_selector` the same way
+the `bin/` daemon does.
 
 ## 13차 — deliberately not taken
 

@@ -527,6 +527,21 @@ Install configuration (sheet id, agent name) lives in
   (`--limit` up to 2000) and the verdict line carries `extract= total=` with
   `truncated=1 limit=` when rows were left out, `cut=` when a row's text (200
   chars) or href/src (500) was trimmed. Before 2026-11-30 both stopped silently.
+- **The listing says what it left out and which addresses it cannot promise
+  (na9 17차 P-58, ported 2026-12-01).** The `%%REFS%%` line adds `not_shown=`
+  (controls that matched the selector but are display:none, visibility:hidden or
+  have no box — an `<input type=hidden>` is not counted), `sel_dup=` (rows whose
+  `sel=` anchors on an id used more than once in the document) and `sel_cut=`
+  (rows whose `sel=` stopped at the 6-level depth cap without an id), each only
+  when non-zero, and one stderr sentence names all of them. Before this port a
+  button behind a collapsed section was simply absent, and a pasted `sel=` could
+  act on a different element than the row it came from.
+- **A selector that is not CSS is a typo, not a network failure (na9 17차,
+  ported 2026-12-01).** `click`/`type` with a selector Chrome cannot parse (say
+  `div[[`) used to end `code=F-NET`; it now ends
+  `code=F-SELECTOR reason=invalid_selector` with a stderr sentence pointing at
+  quotes/brackets/escapes or the listing's `eN` refs. A timeout (rc=124) is
+  never renamed this way.
 - **`type` says what the page kept.** `value="…"` prints up to 80 UTF-16 units —
   the unit `maxlength` counts — and the line adds `value_len=` (true length),
   `value_cut=1` when the print was cut, `typed_len=` and `value_short=1` when the

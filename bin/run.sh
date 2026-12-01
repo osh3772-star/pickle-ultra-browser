@@ -23,6 +23,7 @@ run.sh <cmd>
   open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
   click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
   type <url> <ref|css> <txt>  일반 텍스트 입력 (p.type, 비밀번호 필드는 거부)
+                              CSS로 해석되지 않는 셀렉터는 F-SELECTOR reason=invalid_selector (네트워크 실패가 아니다)
                               글자를 받지 않는 칸은 거부한다: not_editable=<tag>:<why> (F-SELECTOR)
                               value="…"(80단위) 뒤에 value_len= [value_cut=1] [typed_len=] [value_short=1]
   check <url> <ref|css> [--off] [--wait-ms N]   체크박스/라디오를 원하는 상태로 맞춘다 (기본 on)
@@ -877,6 +878,17 @@ EOF
     # hand anyway after an outcome_unknown.
     RC=0; run_client "$TMPJS" mutating > "$RAW" || RC=$?
     if [ $RC -ne 0 ]; then
+      # A selector that is not CSS is the caller's typo: the daemon names it
+      # `invalid_selector` (Chrome's own sentence is kept on stderr), and the
+      # line must send the caller to the selector, not to the network. Until
+      # na9's 17차 this ended as code=F-NET — the one class this tree has spent
+      # several rounds removing (a wrong name over a true fact).
+      if [ "$RC" -ne 124 ] && printf '%s' "${CLIENT_ERR:-}" | grep -q 'invalid_selector'; then
+        SELNOTE=$(node "$HERE/sel-error.mjs" --note 2>/dev/null || true)
+        [ -n "$SELNOTE" ] && echo "run.sh: $SELNOTE" >&2
+        result_line "$ACT" fail F-SELECTOR 0 none "url=$URL reason=invalid_selector"
+        exit 1
+      fi
       CODE=F-NET; [ $RC -eq 124 ] && CODE=F-TIMEOUT
       head -20 "$RAW" >&2
       [ -n "${OUTCOME_UNKNOWN:-}" ] && echo "run.sh: 이 액션은 실행됐을 수 있다 (outcome_unknown) — 다시 보내지 않았다. 페이지를 읽어 사실을 확인하라" >&2

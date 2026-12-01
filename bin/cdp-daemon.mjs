@@ -56,6 +56,10 @@ import util from 'node:util';
 // their own module because they are the part that can be wrong in interesting
 // ways and this way tests/test-snapfold.sh checks them without a browser.
 import { foldEntries, limitDepth } from './snapfold.mjs';
+// A selector the engine cannot parse is the caller's typo, not a network fault
+// (na9 17차): one predicate names it here so run.sh can answer F-SELECTOR
+// instead of F-NET (tests/sel-error-cases.mjs runs the samples offline).
+import { isInvalidSelector, SEL_ERR_PREFIX } from './sel-error.mjs';
 // "What does this checkbox hold, and may it be pressed?" — the page reports facts
 // only; bin/check-plan.mjs decides and holds the rule (P-40, 2026-11-30).
 import { checkFactsScript } from './check-plan.mjs';
@@ -826,6 +830,13 @@ class PUPage {
     });
     if (r.exceptionDetails) {
       const msg = (r.exceptionDetails.exception && (r.exceptionDetails.exception.description || r.exceptionDetails.exception.value)) || r.exceptionDetails.text || 'page evaluation failed';
+      // A CSS selector that is not CSS is the caller's typo: Chrome answers
+      // `SyntaxError: Failed to execute 'querySelector' on 'Document': 'div[['
+      // is not a valid selector.` and this throw used to reach run.sh as a bare
+      // non-zero exit → code=F-NET (na9 17차, 2026-12-01). Name it here, where
+      // the engine's own words are, and let run.sh turn the name into
+      // F-SELECTOR reason=invalid_selector.
+      if (isInvalidSelector(msg)) throw new Error(SEL_ERR_PREFIX + ': ' + String(msg).slice(0, 400));
       throw new Error(String(msg).slice(0, 500));
     }
     return r.result ? r.result.value : undefined;

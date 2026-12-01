@@ -42,6 +42,21 @@ function limitDepth(entries, maxDepth) {
   return { entries: kept, dropped, limited: dropped > 0 };
 }
 
+// bin/sel-error.mjs
+function isInvalidSelector(msg) {
+  const s = String(msg || "");
+  return /is not a valid selector/i.test(s) || /Failed to execute 'querySelector(All)?' on/i.test(s);
+}
+var SEL_ERR_PREFIX = "invalid_selector";
+function selNote() {
+  return "\uC140\uB809\uD130\uAC00 CSS\uB85C \uD574\uC11D\uB418\uC9C0 \uC54A\uB294\uB2E4 (invalid_selector) \u2014 \uB530\uC634\uD45C\xB7\uB300\uAD04\uD638\xB7\uC774\uC2A4\uCF00\uC774\uD504\uB97C \uD655\uC778\uD558\uAC70\uB098, open/elements \uAC00 \uC900 eN \uCC38\uC870\uB97C \uC4F0\uB77C";
+}
+if (process.argv[1] && process.argv[1].split("/").pop() === "sel-error.mjs") {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--note")) process.stdout.write(selNote() + "\n");
+  else if (argv.length) process.stdout.write(String(isInvalidSelector(argv.join(" "))) + "\n");
+}
+
 // bin/check-plan.mjs
 var ELEMENT_ID_ATTR = "data-pu-id";
 function lookupFor(target) {
@@ -884,6 +899,7 @@ var PUPage = class {
     });
     if (r.exceptionDetails) {
       const msg = r.exceptionDetails.exception && (r.exceptionDetails.exception.description || r.exceptionDetails.exception.value) || r.exceptionDetails.text || "page evaluation failed";
+      if (isInvalidSelector(msg)) throw new Error(SEL_ERR_PREFIX + ": " + String(msg).slice(0, 400));
       throw new Error(String(msg).slice(0, 500));
     }
     return r.result ? r.result.value : void 0;
