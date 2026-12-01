@@ -14,7 +14,7 @@ usage() {
   cat <<'USAGE'
 run.sh <cmd>
   open <url>                  페이지 열기: 접근성 스냅샷 + %%MARK%%(ref·selector) + 판정 줄
-                              %%REFS%% refs=<n> [truncated=1 refs_cap=300] — 목록이 상한에서 잘렸으면 말한다
+                              %%REFS%% refs=<n> [truncated=1 refs_cap=300] [[not_shown=<n>] [sel_dup=<n>] [sel_cut=<n>]] — 목록이 자기 자신에 대해 말한다: 잘렸는지, 화면에 없어 빠뜨렸는지, sel= 주소가 유일한지
                               %%MARK%% 줄은 잰 사실을 싣는다: tag= [href=[href_len=]] text="…" [type=] [value_len=] [checked=] [disabled=]
                               이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
                               링크 주소가 300자에서 잘렸으면 href_len= — 그 주소를 그대로 열지 마라
@@ -300,13 +300,21 @@ navjs() { # url-json settle-ms
 JSEOF
 }
 # CSS 경로 생성기 (페이지 안에서 실행). data-pu-id 가 있으면 ref로도 가리킬 수 있다.
+# __csspi(el) -> { path, id, cut } (P-58, na9 17차): sel= 는 caller가 click/type/
+# extract 에 그대로 붙여넣는 주소라, 걷기가 자기 자신에 대해 두 가지를 말한다.
+#   id   id에 걸었으면 그 id ('' 이면 체인으로 만들었다)
+#   cut  6단계 상한에서 멈추었는데 아직 부모가 있었다 — 그 경로는 어디에도
+#        고정되지 않아 문서 다른 곳에도 맞을 수 있다
 CSSPATHFN=$(cat <<'JSEOF'
-const __cssp = (el) => {
+const __csspi = (el) => {
   const parts = []; let cur = el, depth = 0;
   while (cur && cur.nodeType === 1 && depth < 6) {
-    if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
+    if (cur.id) {
+      const head = '#' + CSS.escape(cur.id);
+      return { path: parts.length ? head + ' > ' + parts.join(' > ') : head, id: String(cur.id), cut: false };
+    }
     let sel = cur.tagName.toLowerCase();
-    const cls = (typeof cur.className === 'string' ? cur.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+    const cls = (typeof cur.className === 'string' ? cur.className : '').trim().split(/\\s+/).filter(Boolean).slice(0, 2);
     if (cls.length) sel += '.' + cls.map(c => CSS.escape(c)).join('.');
     const par = cur.parentElement;
     if (par) {
@@ -315,8 +323,10 @@ const __cssp = (el) => {
     }
     parts.unshift(sel); cur = cur.parentElement; depth++;
   }
-  return parts.join(' > ');
+  const cut = !!(cur && cur.nodeType === 1 && depth >= 6);
+  return { path: parts.join(' > '), id: '', cut };
 };
+const __cssp = (el) => __csspi(el).path;
 JSEOF
 )
 # 페이지 사실 수집기(L1 판정 입력). bin/detect-page.py가 이 JSON으로 판정한다.
@@ -421,17 +431,33 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   try {
 $CSSPATHFN
     const __el = await p.elements();
-    const __paths = await p.evaluate(() => {
+    const __res = await p.evaluate(() => {
 $CSSPATHFN
       const o = {};
-      document.querySelectorAll('[data-pu-id]').forEach(e => { o[e.getAttribute('data-pu-id')] = __cssp(e); });
-      return o;
+      const idUse = {};
+      // ids are unique per document in valid HTML; a page that reuses one makes
+      // every sel= built from it ambiguous. Counted once from the document.
+      document.querySelectorAll('[id]').forEach(e => { const k = e.id; if (k) idUse[k] = (idUse[k] || 0) + 1; });
+      const rows = [];
+      document.querySelectorAll('[data-pu-id]').forEach(e => {
+        const info = __csspi(e);
+        o[e.getAttribute('data-pu-id')] = info.path;
+        rows.push({ id: info.id, cut: info.cut });
+      });
+      return { paths: o, rows, idUse };
     });
+    const __paths = __res.paths;
     // The listing's own count, and whether it stopped at the cap (P-46,
     // 2026-11-30): the fields are bin/refs-line.mjs (one rule, and the cases run
     // it). A listing that was CUT says so (`truncated=1 refs_cap=300`), because
     // `refs=300` otherwise reads as "this page has 300 elements".
+    // P-58 (na9 17차, 2026-12-01): the same module owns the two facts about
+    // sel= (sel_dup= an id used twice, sel_cut= a path stopped at the depth cap)
+    // and the not_shown= the listing counted, so the line and the sentence
+    // cannot disagree.
     const __rl = await import($(jstr "file://$HERE/refs-line.mjs"));
+    const __sel = __rl.selCounts(__res.rows, __res.idUse);
+    __el.selDup = __sel.selDup; __el.selCut = __sel.selCut;
     console.log('%%REFS%% ' + __rl.refsFields(__el));
     // P-49 (2026-11-30): the name's width and the facts measured about the same
     // element are bin/mark-line.mjs (one rule, and the cases run it). A name that
@@ -559,10 +585,13 @@ except Exception: print("")')
   printf '\n'
   # The listing's own count, and whether it stopped at the cap (P-46). A list
   # that was cut is said on the verdict line and on stderr: the snapshot body is
-  # the caller's data path and nobody reads it for metadata.
+  # the caller's data path and nobody reads it for metadata. P-58 (na9 17차)
+  # adds the listing's other confessions — what it left out and which sel=
+  # addresses it cannot promise are unique — and the sentence comes from the
+  # same module as the fields, so the two cannot drift.
   REFSLINE=$(grep -m1 '^%%REFS%%' "$RAW" 2>/dev/null | sed 's/^%%REFS%% //' || true)
   case "$REFSLINE" in
-    *truncated=1*)
+    *truncated=1*|*not_shown=*|*sel_dup=*|*sel_cut=*)
       REFSNOTE=$(node "$HERE/refs-line.mjs" --note "$REFSLINE" 2>/dev/null || true)
       [ -n "$REFSNOTE" ] && echo "run.sh: $REFSNOTE" >&2 ;;
   esac

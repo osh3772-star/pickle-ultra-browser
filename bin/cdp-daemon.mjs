@@ -572,11 +572,20 @@ const SNAPSHOT_SCRIPT = `(() => {
   const out = [];
   let n = 0;
   let truncated = false;
+  // P-58 (na9 17차, 2026-12-01): controls that matched the selector and were
+  // dropped because nothing on screen shows them. Until now their absence was
+  // silent, so "no line" read as "not on the page" for a button behind a
+  // collapsed section or an unopened tab.
+  let notShown = 0;
   for (const el of document.querySelectorAll(SELECTOR)) {
     const rect = el.getBoundingClientRect();
     const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') continue;
-    if (rect.width === 0 && rect.height === 0) continue;
+    // An <input type="hidden"> is never on screen by design: counting it would
+    // put "3 controls are not shown" on every form page and teach a reader to
+    // ignore the number.
+    const formHidden = el.tagName === 'INPUT' && String(el.getAttribute('type') || '').toLowerCase() === 'hidden';
+    if (style.display === 'none' || style.visibility === 'hidden') { if (!formHidden) notShown += 1; continue; }
+    if (rect.width === 0 && rect.height === 0) { if (!formHidden) notShown += 1; continue; }
     n += 1;
     if (n > ${MAX_SNAPSHOT_ELEMENTS}) { truncated = true; break; }
     const id = 'e' + n;
@@ -625,7 +634,9 @@ const SNAPSHOT_SCRIPT = `(() => {
   // The cap this listing stopped at (P-46, 2026-11-30). The shell prints it as
   // refs_cap= only when truncated is set; carrying it here keeps the number in
   // one place (MAX_SNAPSHOT_ELEMENTS above) instead of a second copy in run.sh.
-  return { url: location.href, title: document.title, elements: out, truncated,
+  // P-58: notShown rides the same result and bin/refs-line.mjs turns it into
+  // not_shown= on the %%REFS%% line.
+  return { url: location.href, title: document.title, elements: out, truncated, notShown,
     cap: ${MAX_SNAPSHOT_ELEMENTS} };
 })()`;
 
