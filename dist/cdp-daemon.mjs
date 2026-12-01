@@ -3,7 +3,7 @@
 // bin/cdp-daemon.mjs
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync, appendFileSync, writeSync, mkdtempSync, statfsSync, readlinkSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, openSync, existsSync, readdirSync, statSync, chmodSync, readFileSync as readFileSync2, appendFileSync, writeSync, mkdtempSync, statfsSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, hostname } from "node:os";
 import util from "node:util";
@@ -40,6 +40,185 @@ function limitDepth(entries, maxDepth) {
   const kept = list.filter((e) => e.depth <= n);
   const dropped = list.length - kept.length;
   return { entries: kept, dropped, limited: dropped > 0 };
+}
+
+// bin/snap-diff.mjs
+import { readFileSync } from "node:fs";
+var DIFF_MAX_LINES = 200;
+function diffTree(prev, entries, rendered, docId) {
+  const keys = (Array.isArray(entries) ? entries : []).map((e) => e && e.key != null ? e.key : "");
+  const lines = Array.isArray(rendered) ? rendered : [];
+  const cur = /* @__PURE__ */ new Map();
+  keys.forEach((k, i) => cur.set(k, lines[i]));
+  const base = prev && prev.lines instanceof Map ? prev.lines : null;
+  if (!base) {
+    return {
+      kind: "no_baseline",
+      added: 0,
+      removed: 0,
+      changed: 0,
+      total: lines.length,
+      lines: lines.slice(),
+      truncated: 0,
+      baselineDoc: ""
+    };
+  }
+  if (prev.doc && docId && String(prev.doc) !== String(docId)) {
+    return {
+      kind: "doc_changed",
+      added: 0,
+      removed: 0,
+      changed: 0,
+      total: lines.length,
+      lines: lines.slice(),
+      truncated: 0,
+      baselineDoc: String(prev.doc)
+    };
+  }
+  const out = [];
+  let added = 0, removed = 0, changed = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i], line = lines[i];
+    if (!base.has(k)) {
+      out.push("+ " + line);
+      added++;
+      continue;
+    }
+    if (base.get(k) !== line) {
+      out.push("~ " + line);
+      changed++;
+    }
+  }
+  for (const [k, line] of base) if (!cur.has(k)) {
+    out.push("- " + line);
+    removed++;
+  }
+  const shown = out.slice(0, DIFF_MAX_LINES);
+  return {
+    kind: "diff",
+    added,
+    removed,
+    changed,
+    total: out.length,
+    lines: shown,
+    truncated: out.length > DIFF_MAX_LINES ? out.length - DIFF_MAX_LINES : 0,
+    baselineDoc: ""
+  };
+}
+function diffBody(result) {
+  const r = result || { kind: "no_baseline", lines: [] };
+  const shown = Array.isArray(r.lines) ? r.lines : [];
+  if (r.kind === "no_baseline") {
+    return ["snapshot-diff: no baseline yet \u2014 full tree below"].concat(shown);
+  }
+  if (r.kind === "doc_changed") {
+    return ["snapshot-diff: different document \u2014 full tree below (baseline was " + String(r.baselineDoc || "unknown").slice(0, 12) + ")"].concat(shown);
+  }
+  const out = ["snapshot-diff: +" + r.added + " -" + r.removed + " ~" + r.changed];
+  if (!shown.length) out.push("(no changes)");
+  else out.push(...shown);
+  if (r.truncated) out.push("... diff truncated (" + r.truncated + " more lines)");
+  return out;
+}
+var SUMMARY_RE = /^snapshot-diff:\s*\+(\d+)\s+-(\d+)\s+~(\d+)\s*$/;
+var TRUNC_RE = /^\.\.\.\s*diff truncated \((\d+) more lines?\)/;
+function diffFacts(text) {
+  const s = String(text == null ? "" : text);
+  if (!s) return null;
+  let f = null;
+  let truncated = 0;
+  for (const line of s.split("\n")) {
+    const t = line.trim();
+    const m = SUMMARY_RE.exec(t);
+    if (m) {
+      f = {
+        diff: 1,
+        baseline: 1,
+        added: Number(m[1]) || 0,
+        removed: Number(m[2]) || 0,
+        changed: Number(m[3]) || 0,
+        truncated: 0
+      };
+      truncated = 0;
+      continue;
+    }
+    if (/^snapshot-diff:\s*no baseline yet/.test(t)) {
+      f = { diff: 1, baseline: 0, doc_changed: 0 };
+      continue;
+    }
+    if (/^snapshot-diff:\s*different document/.test(t)) {
+      f = { diff: 1, baseline: 0, doc_changed: 1 };
+      continue;
+    }
+    const mt = TRUNC_RE.exec(t);
+    if (mt) truncated = Number(mt[1]) || 0;
+  }
+  if (!f) return null;
+  if (f.baseline && truncated > 0) {
+    f.truncated = truncated;
+  }
+  return f;
+}
+function diffFields(facts) {
+  const f = facts || {};
+  const out = ["diff=1"];
+  out.push("baseline=" + (f.baseline ? 1 : 0));
+  if (!f.baseline && f.doc_changed) out.push("doc_changed=1");
+  if (f.baseline) {
+    out.push("added=" + (Number(f.added) || 0));
+    out.push("removed=" + (Number(f.removed) || 0));
+    out.push("changed=" + (Number(f.changed) || 0));
+    if (Number(f.truncated) > 0) out.push("diff_truncated=" + Number(f.truncated));
+  }
+  return out.join(" ");
+}
+function diffNote(text) {
+  const s = String(text == null ? "" : text);
+  if (!/diff=1/.test(s)) return "";
+  const num = (name) => {
+    const m = new RegExp("(?:^| )" + name + "=([0-9]+)").exec(s);
+    return m ? Number(m[1]) || 0 : 0;
+  };
+  if (/baseline=0/.test(s) && /doc_changed=1/.test(s)) {
+    return "\uBB38\uC11C\uAC00 \uBC14\uB00C\uC5C8\uB2E4 \u2014 \uAE30\uC900\uC120\uC740 \uC774\uC804 \uBB38\uC11C\uC758 \uAC83\uC774\uB77C \uACAC\uC8FC\uC9C0 \uC54A\uC558\uB2E4. \uBCF8\uBB38\uC740 \uC774 \uBB38\uC11C\uC758 \uC804\uCCB4 \uD2B8\uB9AC\uB2E4 (\uB2E4\uC74C \uD655\uC778\uC740 \uC774 \uBB38\uC11C\uC5D0\uC11C \uAC19\uC740 \uC635\uC158\uC73C\uB85C --diff \uB97C \uB2E4\uC2DC \uBD80\uB974\uBA74 \uB41C\uB2E4)";
+  }
+  if (/baseline=0/.test(s)) {
+    return "\uC774 \uBB38\uC11C\uC758 \uC774\uC804 \uBAA9\uB85D\uC774 \uC5C6\uB2E4 (\uCCAB --diff \uC774\uAC70\uB098 --compact\xB7--depth\xB7--scope \uAC00 \uB2EC\uB790\uB2E4) \u2014 \uBCF8\uBB38\uC740 \uC804\uCCB4 \uD2B8\uB9AC\uC774\uACE0, \uC774\uBC88 \uD638\uCD9C\uC774 \uB2E4\uC74C --diff \uC758 \uAE30\uC900\uC774 \uB41C\uB2E4";
+  }
+  if (num("diff_truncated") > 0) {
+    return "\uBCC0\uACBD\uBD84\uC774 " + num("diff_truncated") + "\uC904\uC744 \uB118\uC5B4 \uC798\uB838\uB2E4 (\uC55E " + DIFF_MAX_LINES + "\uC904\uB9CC \uC778\uC1C4) \u2014 \uC804\uBD80 \uBCF4\uB824\uBA74 open \uC73C\uB85C \uC804\uCCB4 \uBAA9\uB85D\uC744 \uBC1B\uC544\uB77C";
+  }
+  if (num("added") + num("removed") + num("changed") === 0) {
+    return "\uC774\uBC88 --diff \uB294 \uD2B8\uB9AC\uC5D0\uC11C \uBCC0\uACBD\uC744 \uCC3E\uC9C0 \uBABB\uD588\uB2E4 \u2014 \uC561\uC158\uC774 \uC544\uBB34\uAC83\uB3C4 \uBC14\uAFB8\uC9C0 \uC54A\uC558\uAC70\uB098, \uBC14\uAFBC \uAC83\uC774 \uC811\uADFC\uC131 \uD2B8\uB9AC\uC5D0 \uB098\uD0C0\uB098\uC9C0 \uC54A\uB294\uB2E4 (\uCE94\uBC84\uC2A4\xB7\uADF8\uB9BC\xB7\uC2A4\uD0C0\uC77C, \uC2A4\uD06C\uB864 \uC704\uCE58) \u2014 \uD655\uC778\uC740 shot \uC774\uB098 read \uB85C";
+  }
+  return "";
+}
+if (process.argv[1] && /snap-diff\.mjs$/.test(process.argv[1])) {
+  const argv = process.argv.slice(2);
+  const arg = (name) => {
+    const i = argv.indexOf(name);
+    return i >= 0 ? argv[i + 1] === void 0 ? "" : argv[i + 1] : null;
+  };
+  const fFile = arg("--fields-file");
+  const fLine = arg("--fields");
+  const note = arg("--note");
+  let text = "";
+  if (fFile !== null) {
+    try {
+      text = readFileSync(fFile, "utf8");
+    } catch (e) {
+      text = "";
+    }
+  } else if (fLine !== null) {
+    text = fLine;
+  }
+  if (note !== null) {
+    process.stdout.write(diffNote(note));
+  } else if (fFile !== null || fLine !== null) {
+    const f = diffFacts(text);
+    process.stdout.write(f ? diffFields(f) : "");
+  }
+  process.stdout.write("\n");
 }
 
 // bin/sel-error.mjs
@@ -245,7 +424,7 @@ function sandboxSupport() {
   if (process.platform !== "linux") return { mode, usable: false, why: "no Chromium sandbox on " + process.platform };
   const rd = (p) => {
     try {
-      return readFileSync(p, "utf8").trim();
+      return readFileSync2(p, "utf8").trim();
     } catch {
       return "";
     }
@@ -1099,42 +1278,24 @@ var PUPage = class {
     }
     header.push(...notes);
     const rendered = entries.map((e) => this._renderSnapLine(e));
-    if (opts.diff) return this._diffSnapshot(entries, rendered, header, scopeKey);
-    this._snapBaselines.set(scopeKey, new Map(entries.map((e, i) => [e.key, rendered[i]])));
+    let docId = null;
+    try {
+      const ds = await this.docState();
+      docId = ds && ds.loaderId || null;
+    } catch {
+      docId = null;
+    }
+    if (opts.diff) return this._diffSnapshot(entries, rendered, header, scopeKey, docId);
+    this._snapBaselines.set(scopeKey, { doc: docId, lines: new Map(entries.map((e, i) => [e.key, rendered[i]])) });
     return header.concat(rendered).join("\n");
   }
-  _diffSnapshot(entries, rendered, header, scopeKey = "") {
-    const cur = new Map(entries.map((e, i) => [e.key, rendered[i]]));
+  // The comparing rule is bin/snap-diff.mjs (P-63): this method only reads the
+  // baseline for this scope and stores the new one.
+  _diffSnapshot(entries, rendered, header, scopeKey = "", docId = null) {
     const prev = this._snapBaselines.get(scopeKey) || null;
-    this._snapBaselines.set(scopeKey, cur);
-    if (!prev) {
-      return header.concat(["snapshot-diff: no baseline yet \u2014 full tree below"], rendered).join("\n");
-    }
-    const out = [];
-    let added = 0, removed = 0, changed = 0;
-    entries.forEach((e, i) => {
-      const line = rendered[i];
-      if (!prev.has(e.key)) {
-        out.push("+ " + line);
-        added++;
-      } else if (prev.get(e.key) !== line) {
-        out.push("~ " + line);
-        changed++;
-      }
-    });
-    for (const [k, line] of prev) {
-      if (!cur.has(k)) {
-        out.push("- " + line);
-        removed++;
-      }
-    }
-    const MAXD = 200;
-    const shown = out.slice(0, MAXD);
-    if (out.length > MAXD) shown.push("... diff truncated (" + (out.length - MAXD) + " more lines)");
-    return header.concat(
-      ["snapshot-diff: +" + added + " -" + removed + " ~" + changed],
-      shown.length ? shown : ["(no changes)"]
-    ).join("\n");
+    const result = diffTree(prev, entries, rendered, docId);
+    this._snapBaselines.set(scopeKey, { doc: docId, lines: new Map(entries.map((e, i) => [e.key, rendered[i]])) });
+    return header.concat(diffBody(result)).join("\n");
   }
   // --- Input primitives (carried over from the earlier harness build) ---
   // elements(): interactive-element snapshot with e-ids + center coords.
