@@ -31,6 +31,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fingerprintOf as axFingerprintOf, gate as axGate, parseFingerprint } from './ax-hash.mjs';
+import { checkPlanSchema } from './plan-schema.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HERE);
@@ -237,6 +238,7 @@ const PAGE = `const space = await claimTaskSpace(${json(SPACE)});\nconst p = awa
 
 // ---- plan validation: Origin · path allowlist · read-only · ops
 const OPS = new Set(['goto', 'auth_check', 'fetch_extract']);
+
 function validatePlan() {
   const errors = [];
   const notes = [];
@@ -340,6 +342,14 @@ function validatePlan() {
 
   notes.push(`skill=${skill.skillId || '-'}, steps=${steps.length}, paths=${allowed.size}, parameters=${Object.keys(parameters).length}` +
     (parseFingerprint(fp) ? ', fingerprint' : ''));
+  // P-77 port (na9 20차, 2026-12-02): the format half of the gate. An unknown
+  // key or a wrong type said nothing before this; the plan ran with the default
+  // the author did not choose. Errors refuse here, before Chrome — the same
+  // place a bad origin is refused — and warnings ride along as notes so they are
+  // said instead of dropped.
+  const schema = checkPlanSchema(plan);
+  for (const e of schema.errors) errors.push(e);
+  for (const w of schema.warnings) notes.push('plan_schema_warning=' + w);
   return { errors: [...new Set(errors)], notes, params, expand };
 }
 
@@ -494,6 +504,9 @@ console.log(JSON.stringify(results));`);
 async function main() {
   const v = validatePlan();
   if (v.errors.length) return fail('precondition_failed', { errors: v.errors });
+  // The schema's warnings (a count outside the range this tree expects) are
+  // said, not dropped; --quiet is the caller saying it does not want notes.
+  if (!opt.quiet) for (const n of v.notes || []) if (String(n).startsWith('plan_schema_warning=')) console.error(n);
   const { params, expand } = v;
   const needExtractors = plan.steps.some((s) => s.op === 'fetch_extract');
   let extractorSrc = {};
