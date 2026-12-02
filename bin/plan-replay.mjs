@@ -8,6 +8,7 @@
 //
 //   node bin/plan-replay.mjs <skill-id|skill-dir> [--out FILE] [--no-login]
 //                            [--skills-dir DIR] [--max-bytes N] [--quiet]
+//   node bin/plan-replay.mjs --compile <skill-dir>
 //   node bin/plan-replay.mjs --list
 //   node bin/plan-replay.mjs --help
 //
@@ -17,6 +18,10 @@
 //  - Only three ops exist: goto / auth_check / fetch_extract.
 //  - Read-only (riskClass=READ_ONLY) only. Every step URL must be the plan's
 //    Origin and an allowlisted path, checked BEFORE Chrome is opened.
+//  - skill.json is checked under the same rule as the plan (P-83, na9 21차):
+//    a key the runner does not read or a value of the wrong type is named
+//    instead of ignored, and `plan`/`extractors` may only name a file in the
+//    folder (see bin/skill-schema.mjs). --compile shows the gate without Chrome.
 //  - Credentials never enter this process: login is a vault-login.mjs child.
 //  - Output is one contracted JSON line: per-step results + postconditions
 //    + elapsedMs + toolCalls=1.
@@ -32,6 +37,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fingerprintOf as axFingerprintOf, gate as axGate, parseFingerprint } from './ax-hash.mjs';
 import { checkPlanSchema } from './plan-schema.mjs';
+import { checkSkillSchema, skillSummary, isFolderFile } from './skill-schema.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HERE);
@@ -47,6 +53,7 @@ const USAGE = `plan-replay — replay a site skill's plan.json in one browser se
 
 usage:
   node bin/plan-replay.mjs <skill-id | skill-dir> [options]
+  node bin/plan-replay.mjs --compile <skill-dir>
   node bin/plan-replay.mjs --list
   node bin/plan-replay.mjs --help
 
@@ -61,12 +68,24 @@ options:
                     recorded on (plan.page_fingerprint); without it a mismatch
                     only shows as fingerprint.status in the result
   --quiet           no per-step notes on stderr
+  --compile DIR     run only the pre-flight gate on a skill folder (no browser,
+                    no daemon) and print its verdict
 
 A skill folder holds skill.json, plan.json (or the file named by skill.plan)
 and extractors.mjs (or skill.extractors). The runner refuses a plan whose
 origin, paths or riskClass fall outside the skill's declaration before it
-opens the browser. Login values come from the agent vault through
-bin/vault-login.mjs; they never reach this process.`;
+opens the browser.
+
+skill.json is held to the same rule as the plan: a key the runner does not read
+is refused (skill_unknown_key:<key>), and so is a value of the wrong type —
+"writes":"true" is not a boolean and "methods":"POST" is not a list, so each is
+named instead of being read as read-only/GET. plan and extractors are file
+names in the folder (no /, no ..), because a path that leaves the folder is a
+file the folder does not carry. --compile answers with that gate alone, before
+any Chrome.
+
+Login values come from the agent vault through bin/vault-login.mjs; they never
+reach this process.`;
 
 // ---- env for a daemon we may have to start (same semantics as run.sh/pu-config.sh)
 process.env.PICKLE_ULTRA_STATE_DIR = STATE;
@@ -99,7 +118,7 @@ class CliError extends Error {
 // ---- args
 function parseArgs() {
   const argv = process.argv.slice(2);
-  const opt = { target: null, out: null, noLogin: false, list: false, help: false, quiet: false, requireFingerprint: false, skillsDir: SKILLS, maxBytes: 262144 };
+  const opt = { target: null, out: null, noLogin: false, list: false, help: false, quiet: false, requireFingerprint: false, skillsDir: SKILLS, maxBytes: 262144, compile: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -116,6 +135,7 @@ function parseArgs() {
       if (!Number.isFinite(n) || n < 1024) throw new CliError('--max-bytes needs a number >= 1024', 'see --help');
       opt.maxBytes = n;
     } else if (a === '--no-login') opt.noLogin = true;
+    else if (a === '--compile') opt.compile = value();
     else if (a === '--require-fingerprint') opt.requireFingerprint = true;
     else if (a === '--quiet') opt.quiet = true;
     else if (a.startsWith('-')) throw new CliError(`unknown option: ${a}`, 'see --help');
@@ -144,7 +164,8 @@ if (opt.list) {
   process.stdout.write(rows.length ? rows.join('\n') + '\n' : `(no skills in ${dir})\n`);
   process.exit(0);
 }
-if (!opt.target) dieUsage(new CliError('no skill given', 'node bin/plan-replay.mjs <skill-id | skill-dir> [--out FILE]'));
+if (!opt.target && !opt.compile) dieUsage(new CliError('no skill given', 'node bin/plan-replay.mjs <skill-id | skill-dir> [--out FILE]'));
+if (!opt.target && opt.compile) opt.target = opt.compile;
 
 function dieUsage(e) {
   process.stderr.write(`plan-replay: ${e.message}\n` + (e.hint ? `  hint: ${e.hint}\n` : ''));
@@ -178,14 +199,32 @@ function loadJson(file, label) {
 }
 
 let skillDir, skill, plan;
-try {
-  skillDir = resolveSkillDir(opt.target);
+// Filled by loadFolder so validatePlan can report the format beside its own
+// refusals (P-83, na9 21차).
+let skillSchema = { errors: [], warnings: [] };
+function loadFolder(target) {
+  skillDir = resolveSkillDir(target);
   skill = loadJson(join(skillDir, 'skill.json'), 'skill.json');
   if (!skill || typeof skill !== 'object' || Array.isArray(skill)) throw new CliError('skill.json must be a JSON object');
+  skillSchema = checkSkillSchema(skill);
+  // A file name that leaves the folder is refused here, before the file is
+  // read — the point is not to judge what it holds but that the folder named
+  // something it does not carry. `skill.json: "plan": "../x/plan.json"` used to
+  // open that file.
+  const outside = [];
+  for (const field of ['plan', 'extractors']) {
+    const v = skill[field];
+    if (v !== undefined && !isFolderFile(v)) outside.push('skill_' + field + '_not_a_file_name:' + String(v).slice(0, 80));
+  }
+  if (outside.length) {
+    throw new CliError('skill.json: ' + outside.join(' '),
+      'plan and extractors are file names in this folder (no / and no ..); move the file in or fix the name');
+  }
   const planName = typeof skill.plan === 'string' && skill.plan ? skill.plan : 'plan.json';
   plan = loadJson(join(skillDir, planName), planName);
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new CliError(`${planName} must be a JSON object`);
-} catch (e) { dieUsage(e); }
+}
+try { loadFolder(opt.target); } catch (e) { dieUsage(e); }
 
 // ---- daemon socket (one run per connection, as the daemon serves it)
 function tryConnect() {
@@ -350,6 +389,11 @@ function validatePlan() {
   const schema = checkPlanSchema(plan);
   for (const e of schema.errors) errors.push(e);
   for (const w of schema.warnings) notes.push('plan_schema_warning=' + w);
+  // P-83 (na9 21차): the folder's other declaration. Its refusals join the
+  // gate's own, so --compile and a replay answer the same question in the same
+  // place — before Chrome, and in the same errors list.
+  for (const e of skillSchema.errors) errors.push(e);
+  for (const w of skillSchema.warnings) notes.push('skill_schema_warning=' + w);
   return { errors: [...new Set(errors)], notes, params, expand };
 }
 
@@ -504,6 +548,14 @@ console.log(JSON.stringify(results));`);
 async function main() {
   const v = validatePlan();
   if (v.errors.length) return fail('precondition_failed', { errors: v.errors });
+  // --compile: the same pre-flight gate a replay runs, and nothing else. The
+  // answer is the gate's, printed in the same one-JSON shape; no daemon, no
+  // Chrome, no extractors.
+  if (opt.compile) {
+    if (!opt.quiet) for (const n of v.notes || []) console.error(n);
+    return finish({ ok: true, mode: 'compile', asOf: nowKST(), plan: planMeta(),
+      steps: (plan.steps || []).length, skill_schema: skillSummary(), warnings: [] });
+  }
   // The schema's warnings (a count outside the range this tree expects) are
   // said, not dropped; --quiet is the caller saying it does not want notes.
   if (!opt.quiet) for (const n of v.notes || []) if (String(n).startsWith('plan_schema_warning=')) console.error(n);

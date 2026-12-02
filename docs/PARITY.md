@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02, 21차 2026-12-02)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -291,3 +291,24 @@ never run (see below).
 na9's 11차 queue item "merge upstream `8872d77e` / `3b63cb88`" is already in this
 tree's history (`8872d77`, `3b63cb8`, `892b796`); they stopped at `11ebd44` and
 saw those two commits as new.
+
+## 21차 drop (2026-12-02): one item taken
+
+Their patch is cumulative from `11ebd44` again (296 files, +62,168 −840); the pure
+21차 delta is the four items below. Measured on this tree before each decision.
+
+### 21차 — taken
+
+| id | what this tree was missing (measured 2026-12-02) | what was taken | tests |
+|---|---|---|---|
+| P-83 | `skill.json` was checked by nothing but "is a JSON object". Measured here: `"writes":"true"` (string) passed the gate — `skill.scope?.writes === true` is false, so a folder that declared writes was read as read-only; `"methods":"POST"` passed and fell back to `['GET']`; `"typo_key":1` was ignored; and `"plan":"../outside/plan.json"` was opened (`plan-replay: ../outside/plan.json is not valid JSON: /tmp/skt/outside/plan.json`) | `bin/skill-schema.mjs` (new, pure: the keys this runner reads — `skillId, origins, riskClass, scope{paths,methods,writes}, plan, extractors, auth{loginUrl,selectors,vaultSite,sessionSignal}`, plus `notes`/`version`/`schemaVersion:1` as the metadata this tree's fixtures already write; a wrong type is named, not coerced; `scope.interactions` gets its own refusal because this build has no interaction ops), called from `loadFolder()` in `bin/plan-replay.mjs` so its refusals join `validatePlan()`'s before Chrome; `plan`/`extractors` must be one file-name segment in the folder and are refused with rc=2 before the file is read. `--compile <dir>` (new, small) runs that gate alone and prints the same one-JSON shape | `tests/skill-schema-cases.mjs` **49/0**; `tests/test-skill-schema.sh` **16/0** (seven folders through `--compile`: the fixture shape and a folder-carried `plan:"flow.json"` compile, string `writes`/`methods`, an unknown key, an origin with a path, a relative path and `interactions` are each refused with the token that names them, an outside plan is named before it is read and its marker appears nowhere, no socket, no Chrome, `--help` states the rule, the suite is registered). Before the port there is no `--compile` and no schema: the same folders reach the daemon with those holes |
+
+### 21차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| P-84 (`manifest.yaml` table fields: `verified_by:`, `sources: [123]`, `scope_limits: none`) | The whole feature — `bin/skill-manifest.mjs`, `--manifest`/`--check-manifest`, the `domain-skill-manifest.md` format — has never been in this tree, and there is no `manifest.yaml` anywhere in it (`git grep manifest.yaml` = 0). The rule locks a document this build does not write or read; P-84 is 4 files +123 −5 inside that module. Nothing to hang it on until the manifest feature is ported. |
+| `PUPage.goto()` daemon-internal recovery (21차's core: `_recoverInProcess`, `_rebuildTab` close-first, empty-tab reload skip, `_lastNavRecover`, `daemonRecoverAllowed`, `%%NAVRECINT%%` in `run.sh`) | The trigger for it does not exist here. This tree's `goto()` waits on the load event with a 15s timeout and has no loaderId/commit check; there is no `nav-diag`, no `starve-marker`, no `_withSessionRetry`, no `recover-plan.mjs` and no `recover=` field (13차/16차/18차/19차/20차 "not taken", unchanged). `_rebuildTab` close-first is an ordering inside a recovery path this daemon does not have, and `%%NAVRECINT%%` is a new field on a verdict line that never prints `recover=`. Porting the vocabulary without the signal would ship a field that always says nothing — the same reason 19·20차 were held. Their own report is honest that the success sample is one: what changed is the path, not a proof that the path is reached. |
+| `--tile` `mut=` samples (§4), `ai-gw` `9a37ab4` round trips and the Gemini consults (§5), the regression totals (§6) | Samples from their fork's `shot --full --tile` (this tree's `shot` is viewport only and refuses `--tile` by name, P-39), and another repository (`pickle-ai-gw`, already ahead here). No code to take. |
+| Upstream `562ce7c` commits (§3: `78e0c82`, `f4e9d66`, `2e04bf5`, `dd8f93f`, `562ce7c`) | Verified here, not taken because already deeper: P-69 unknown option (`run.sh` `opt_refuse`, `argguard` 47), P-71 `chain.sh` two arguments and `fetch.sh` one (`test-chain-vault.sh`), P-72 `batch.sh` step grammar (`tests/test-arg-guard.sh` §7: a broken step is a failed step, `steps=4 ok=0 fail=4`). `dd8f93f`'s `test-arg-guard.sh` asserts that `shot` does **not** accept `--full/--clip/--ref/--tile` — in this tree those are refused too, but the file also pins their wording and their extra assertions are written against a larger parser; taken as-is it would pin another tree's contract. `562ce7c` is docs. |
+| their `dist/`, `skills/` tree, `install-logs/`, `port-queue.md`, new suites as files | Always rebuilt here (and `plan-replay` is not bundled), documents for commands this tree lacks, not source, not this tree's format, and re-hosted in this runner's style. |

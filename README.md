@@ -355,6 +355,7 @@ skills/example.test/
 ```
 node bin/plan-replay.mjs --list
 node bin/plan-replay.mjs example.test --out /tmp/example.json
+node bin/plan-replay.mjs --compile skills/example.test   # gate only, no browser
 ```
 
 The plan is validated as a whole **before Chrome is opened**: every step URL
@@ -363,6 +364,16 @@ must be the plan's `origin` (equal to `skill.origins[0]`), its path must be in
 `READ_ONLY`. A plan outside that envelope is refused with `precondition_failed`
 and a reason (`cross_origin`, `path_not_allowlisted`, `risk_class_not_read_only`,
 …), exit 1.
+
+`skill.json` is held to the same rule as the plan (na9 21차 P-83, ported
+2026-12-02): a key this runner does not read is refused (`skill_unknown_key:<key>`)
+instead of ignored, and a value of the wrong type is named instead of replaced by
+a default — `"writes":"true"` used to read as read-only, `"methods":"POST"` used
+to fall back to GET, and `"plan": "../outside/plan.json"` used to open a file the
+folder does not carry. `plan` and `extractors` are file names in the folder (no
+`/`, no `..`), `scope.interactions` is refused because this build has no
+interaction ops, and `--compile <dir>` answers with that whole gate and nothing
+else — no daemon, no Chrome (`bin/skill-schema.mjs` is the rule).
 
 Only three ops exist:
 
@@ -553,6 +564,17 @@ Install configuration (sheet id, agent name) lives in
   refused rather than coerced, and a count outside the expected range is printed
   as `plan_schema_warning=` (silenced by `--quiet`) — `node bin/plan-replay.mjs
   --help` lists the options, `bin/plan-schema.mjs` is the rule.
+- **A `skill.json` says only what the runner reads (na9 21차 P-83, ported
+  2026-12-02).** The folder's other declaration had the plan's old hole with worse
+  consequences: `"writes":"true"` (the string) passed the gate as read-only,
+  `"methods":"POST"` fell back to GET, an unknown key was dropped, and
+  `"plan": "../outside/plan.json"` made the runner open a file outside the skill
+  folder. Now `bin/skill-schema.mjs` names each of those (`skill_unknown_key:`,
+  `scope_writes_not_a_boolean:string`, `scope_methods_not_an_array:string`,
+  `skill_origin_not_an_origin:`), refuses `plan`/`extractors` that leave the folder
+  before reading them, and `node bin/plan-replay.mjs --compile <dir>` runs that gate
+  alone — no daemon, no Chrome (`tests/test-skill-schema.sh` 16/0,
+  `tests/skill-schema-cases.mjs` 49/0).
 - **The test runner's own lists are checked (na9 20차 P-75, ported 2026-12-02).**
   `ALL` and the `case` labels are two lists that can disagree, and a suite can be
   written and then never run again by the command that claims "everything":
