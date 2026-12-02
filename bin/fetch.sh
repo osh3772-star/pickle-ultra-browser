@@ -11,7 +11,14 @@
 # 감지에서 빠지는 오판이 있었다.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-URL="${1:?usage: fetch.sh <url>}"
+# P-74 (na9 20차): a missing URL is an argument error (2), said in this lane's
+# own words. It used to be the shell's `line 14: 1: usage: fetch.sh <url>` + exit
+# 1, the code a page failure uses.
+if [ -z "${1:-}" ]; then
+  echo "fetch.sh: URL 누락 (usage: fetch.sh <url>)" >&2
+  exit 2
+fi
+URL=$1
 . "$HERE/pu-config.sh"
 # A URL a client passes must not be read by curl as one of its own options (P-71
 # port, na9 19차 2026-12-02). Measured here before this guard: `bin/fetch.sh

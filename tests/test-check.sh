@@ -49,7 +49,10 @@ OUT=$(bash "$TREE/bin/run.sh" check "$B" '#x' --bogus 2>&1); RC=$?
 OUT=$(bash "$TREE/bin/run.sh" check "$B" '#x' --wait-ms abc 2>&1); RC=$?
 [ "$RC" = 2 ] && ok waitms-refused "non-integer --wait-ms exits 2" || no waitms-refused "rc=$RC out=$OUT"
 OUT=$(bash "$TREE/bin/run.sh" check "$B" 2>&1); RC=$?
-[ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q 'usage: run.sh check' && ok target-required "missing target exits 1 with usage" || no target-required "rc=$RC out=$OUT"
+# P-74/P-82 (na9 20차, 2026-12-02): this used to assert exit 1 — the shell's
+# `${1:?usage: …}` and the page-failure code. A missing target is an ARGUMENT
+# error: exit 2, one sentence, before a browser.
+[ "$RC" = 2 ] && printf '%s' "$OUT" | grep -q 'usage: run.sh check' && ok target-required "missing target exits 2 with usage" || no target-required "rc=$RC out=$OUT"
 bash "$TREE/bin/run.sh" --help 2>&1 | grep -q 'check <url> <ref|css>' && ok usage "usage lists check" || no usage "usage does not mention check"
 
 # The rule lives in the module, not in the shell: a second copy is how two

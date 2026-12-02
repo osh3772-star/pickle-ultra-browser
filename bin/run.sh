@@ -19,7 +19,7 @@ run.sh <cmd>
                               이름이 60자에서 잘렸으면 text_len= text_cut=1 (값 자체는 인쇄하지 않는다 — 길이만)
                               링크 주소가 300자에서 잘렸으면 href_len= — 그 주소를 그대로 열지 마라
   read <url>                  본문 읽기: 텍스트 + 판정 줄
-  open|read ... -- <url>      '-' 로 시작하는 값은 -- 뒤에 둔다 (모르는 옵션·둘째 URL 은 exit 2, 브라우저 전)
+  open|read ... -- <url>      '-' 로 시작하는 값은 -- 뒤에 둔다 (모르는 옵션·값 없는 옵션·빠진 인자·둘째 URL 은 exit 2, 브라우저 전)
   open|read ... --no-nav      다시 열지 않고 탭이 지금 들고 있는 문서로 답한다
   open <url> --diff --no-nav  이 문서·이 옵션의 직전 목록과 달라진 줄만 (목록은 내지 않는다)
                               판정 줄: diff=1 baseline=<0|1> [added=] [removed=] [changed=] [diff_truncated=]
@@ -430,6 +430,24 @@ refuse_extra() { # lane, args...
   echo "run.sh: ${lane}: 인자가 너무 많다 — 이 명령이 받는 것보다 많이 줬다 (usage: run.sh --help)" >&2
   exit 2
 }
+# The option shape's other half (P-74 port, na9 20차 2026-12-02). A value option
+# with nothing after it used to end the command inside `shift 2`: under `set -e`
+# that is exit 1 with no output at all (`read <url> --depth` measured: rc=1,
+# empty stderr), and 1 is the code this tree's page failures use — so a typo read
+# as a site that refused. A required positional had the same shape from the other
+# side: `${1:?usage: …}` printed the shell's `line 743: 1: usage: …` and exited 1.
+# Both are argument errors: exit 2, one sentence naming what is missing, and
+# before a browser, a socket or the daemon (the same rule opt_refuse follows).
+opt_value() { # lane, option, how many arguments are left (the option counts)
+  [ "${3:-0}" -ge 2 ] && return 0
+  echo "run.sh: ${1}: ${2} 에 값이 필요하다 (예: ${2} <값>)" >&2
+  exit 2
+}
+need_arg() { # lane, what is missing, usage line, the value
+  [ -n "${4:-}" ] && return 0
+  printf 'run.sh: %s: %s 누락 (usage: %s)\n' "$1" "$2" "$3" >&2
+  exit 2
+}
 
 # ---------------------------------------------------------------- read / open
 if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
@@ -441,7 +459,7 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
   while [ $# -gt 0 ]; do
     case "${1:-}" in
       --compact) SNAP_COMPACT=1; shift ;;
-      --depth) SNAP_DEPTH=${2:-}; shift 2 ;;
+      --depth) opt_value "$MODE" "$1" $#; SNAP_DEPTH=${2:-}; shift 2 ;;
       --depth=*) SNAP_DEPTH=${1#--depth=}; shift ;;
       # --no-nav (P-63 port, 18차): report the document the tab already shows
       # instead of loading the URL again. A workflow's next question (did the
@@ -477,7 +495,7 @@ if [ "${1:-}" = "open" ] || [ "${1:-}" = "read" ]; then
     echo "run.sh: ${MODE}: 인자가 너무 많다 (URL 하나만) — usage: run.sh ${MODE} [옵션] <url>" >&2
     exit 2
   fi
-  URL=${1:?usage: run.sh open|read [--compact] [--depth N] [--no-nav] [--diff] [--fail-http[=4xx|5xx|all]] <url>}
+  need_arg "$MODE" 'URL' 'run.sh open|read [옵션] <url>' "${1:-}"; URL=$1
   if [ "$DIFF" = 1 ]; then
     # Both refusals happen before a browser, a state directory or a request: an
     # argument error must not leave a daemon behind (the same rule --fail-http
@@ -740,7 +758,7 @@ fi
 case "${1:-}" in
   click|type|scroll|shot|extract|check)
     ACT=$1; shift
-    URL=${1:?usage: run.sh $ACT <url> ...}; shift
+    need_arg "$ACT" 'URL' "run.sh $ACT <url> ..." "${1:-}"; URL=$1; shift
     arm_idle
     URLJSON=$(jstr "$URL")
     PROBE=$(mktemp "$TMPDIR/probe-XXXXXX.json")
@@ -757,7 +775,7 @@ case "${1:-}" in
     case "$ACT" in
       click)
         if [ "${1:-}" = "--" ]; then shift; fi
-        REF=${1:?usage: run.sh click <url> <ref|css-selector>}
+        need_arg click 'ref|css' 'run.sh click <url> <ref|css>' "${1:-}"; REF=$1
         shift
         refuse_extra click "$@"
         REFJSON=$(jstr "$REF")
@@ -781,10 +799,10 @@ JSEOF
         ;;
       type)
         if [ "${1:-}" = "--" ]; then shift; fi
-        REF=${1:?usage: run.sh type <url> <ref|css-selector> <text>}
+        need_arg type 'ref|css' 'run.sh type <url> <ref|css> <text>' "${1:-}"; REF=$1
         shift
         if [ "${1:-}" = "--" ]; then shift; fi
-        TEXT=${1:?usage: run.sh type <url> <ref|css-selector> <text>}
+        need_arg type 'text' 'run.sh type <url> <ref|css> <text>' "${1:-}"; TEXT=$1
         shift
         refuse_extra type "$@"
         REFJSON=$(jstr "$REF"); TEXTJSON=$(jstr "$TEXT")
@@ -834,7 +852,9 @@ JSEOF
         )
         ;;
       check)
-        TARGET=${1:?usage: run.sh check <url> <ref|css-selector> [--off] [--wait-ms N]}
+        # P-82 (na9 20차): the third lane P-74's sweep left behind — `check <url>`
+        # used to end with the shell's `${1:?}` (exit 1, "line: 1: usage: …").
+        need_arg check 'ref|css' 'run.sh check <url> <ref|css> [--off] [--wait-ms N]' "${1:-}"; TARGET=$1
         shift
         # The wanted state and the re-read window are read here, before any
         # browser work: a typo in a flag must not mean two things in two places.
@@ -925,7 +945,7 @@ JSEOF
         ;;
       shot)
         if [ "${1:-}" = "--" ]; then shift; fi
-        OUTPNG=${1:?usage: run.sh shot <url> <out.png>}
+        need_arg shot 'out.png' 'run.sh shot <url> <out.png>' "${1:-}"; OUTPNG=$1
         shift
         # shot is viewport only in this build: --full/--clip/--ref/--tile were
         # never taken (P-39/P-62). A caller who asks for one must hear that, not
@@ -949,7 +969,7 @@ JSEOF
         )
         ;;
       extract)
-        SEL=${1:?usage: run.sh extract <url> <css-selector> [--limit N]}
+        need_arg extract 'css' 'run.sh extract <url> <css> [--limit N]' "${1:-}"; SEL=$1
         shift
         # --limit (P-45): the row cap is read by the module before any browser
         # work, so a typo cannot mean two things in two places. Anything else
@@ -1174,21 +1194,21 @@ if [ "${1:-}" = "pdf" ]; then
   PAPER=a4; LAND=0; BG=1; MARGIN=""; SCALE=""; ARGS=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --paper) PAPER=${2:-}; shift 2 ;;
+      --paper) opt_value pdf "$1" $#; PAPER=${2:-}; shift 2 ;;
       --paper=*) PAPER=${1#--paper=}; shift ;;
       --landscape) LAND=1; shift ;;
       --no-background) BG=0; shift ;;
-      --margin) MARGIN=${2:-}; shift 2 ;;
+      --margin) opt_value pdf "$1" $#; MARGIN=${2:-}; shift 2 ;;
       --margin=*) MARGIN=${1#--margin=}; shift ;;
-      --scale) SCALE=${2:-}; shift 2 ;;
+      --scale) opt_value pdf "$1" $#; SCALE=${2:-}; shift 2 ;;
       --scale=*) SCALE=${1#--scale=}; shift ;;
       -*) echo "run.sh: pdf: 알 수 없는 옵션 $1" >&2; exit 2 ;;
       *) ARGS+=("$1"); shift ;;
     esac
   done
   if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
-  URL=${1:?usage: run.sh pdf <url> <out.pdf> [--paper a4|letter|a3] [--landscape] [--no-background] [--margin mm] [--scale n]}
-  OUTPDF=${2:?usage: run.sh pdf <url> <out.pdf>}
+  need_arg pdf 'URL' 'run.sh pdf <url> <out.pdf> [옵션]' "${1:-}"; URL=$1
+  need_arg pdf 'out.pdf' 'run.sh pdf <url> <out.pdf>' "${2:-}"; OUTPDF=$2
   case "$OUTPDF" in /*) ;; *) OUTPDF="$PWD/$OUTPDF" ;; esac
   PDFDIR=$(dirname "$OUTPDF")
   [ -d "$PDFDIR" ] || { echo "run.sh: pdf: 출력 디렉터리가 없다: $PDFDIR" >&2; exit 2; }
@@ -1297,7 +1317,7 @@ fi
 # ---------------------------------------------------------------- batch-urls
 if [ "${1:-}" = "batch-urls" ]; then
   shift
-  LIST=${1:?usage: run.sh batch-urls <url-file>}
+  need_arg batch-urls 'url-file' 'run.sh batch-urls <url-file>' "${1:-}"; LIST=$1
   [ -f "$LIST" ] || { echo "run.sh: 목록 파일 없음: $LIST" >&2; exit 1; }
   STEPS=$(mktemp "$TMPDIR/steps-XXXXXX.txt")
   trap 'rm -f "$STEPS"' EXIT
@@ -1328,11 +1348,17 @@ PY
   exit $BRC
 fi
 # ---------------------------------------------------------------- raw JS
+# P-74: the script is a required positional — refused before arm_idle writes the
+# state directory or starts the idle watchdog (the raw escape is the last lane
+# that still used `${2:?}`).
+if [ "${1:-}" = "-f" ]; then
+  need_arg -f 'script.js' 'run.sh -f <script.js>' "${2:-}"
+fi
 arm_idle
 if [ "${1:-}" = "-f" ]; then
   # A script this tree did not write can do anything, so it is treated as
   # mutating: an answer lost after sending is never re-sent (P-09).
-  RC=0; run_client "${2:?usage: run.sh -f <script.js>}" mutating || RC=$?
+  RC=0; run_client "$2" mutating || RC=$?
   if [ $RC -eq 0 ]; then result_line js ok - 0 none; exit 0; fi
   CODE="-"; [ $RC -eq 124 ] && CODE=F-TIMEOUT
   [ "$CODE" = "-" ] && CODE=F-NET

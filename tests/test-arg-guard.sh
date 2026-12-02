@@ -80,6 +80,56 @@ case "$OUT" in
   *) no known-option "rc=$RC $(printf '%s' "$OUT" | head -1 | cut -c1-80)" ;;
 esac
 
+# ---- 4b. P-74: a missing value or positional is an ARGUMENT error ----------
+# Measured on 562ce7c before this guard (2026-12-02):
+#   run.sh read <url> --depth   -> rc=1, empty stderr  (the `shift 2` failed
+#                                  under set -e, and 1 is the page-failure code)
+#   run.sh click                -> rc=1, `line 743: 1: usage: run.sh click …`
+#   run.sh check <url>          -> rc=1, the shell's placeholder message
+# arg_error <name> <word> <sentence-re> <run.sh args...>
+arg_error() {
+  local name="$1" word="$2" re="$3"; shift 3
+  local S="$T/ae-$name" out err rc=0 why=""
+  out=$(PICKLE_ULTRA_STATE_DIR="$S" bash "$TREE/bin/run.sh" "$@" 2> "$T/ae-err-$name.txt"); rc=$?
+  err=$(cat "$T/ae-err-$name.txt" 2>/dev/null || true)
+  [ "$rc" = 2 ] || why="$why rc=$rc"
+  printf '%s' "$err" | grep -qE "$re" || why="$why no-sentence"
+  printf '%s' "$err" | grep -qF -- "$word" || why="$why no-token"
+  printf '%s' "$out" | grep -q '^%%CHAIN%%' && why="$why verdict-line"
+  [ -S "$S/cdp-daemon.sock" ] && why="$why socket"
+  if [ -z "$why" ]; then ok "$name" 'rc=2 · sentence names it · no socket'
+  else no "$name" "$why | $(printf '%s' "$err" | head -1)"; fi
+}
+NEED='값이 필요하다|누락'
+arg_error depth-no-value      '--depth'  "$NEED" read "http://example.test/" --depth
+arg_error depth-no-value2     '--depth'  "$NEED" read --depth
+arg_error paper-no-value      '--paper'  "$NEED" pdf "http://example.test/" "$T/o.pdf" --paper
+arg_error margin-no-value     '--margin' "$NEED" pdf "http://example.test/" "$T/o.pdf" --margin
+arg_error scale-no-value      '--scale'  "$NEED" pdf "http://example.test/" "$T/o.pdf" --scale
+arg_error read-no-url         'URL'      "$NEED" read
+arg_error click-no-url        'URL'      "$NEED" click
+arg_error click-no-ref        'ref|css'  "$NEED" click "http://example.test/"
+arg_error type-no-text        'text'     "$NEED" type "http://example.test/" '#q'
+arg_error check-no-ref        'ref|css'  "$NEED" check "http://example.test/"
+arg_error shot-no-out         'out.png'  "$NEED" shot "http://example.test/"
+arg_error extract-no-css      'css'      "$NEED" extract "http://example.test/"
+arg_error pdf-no-out          'out.pdf'  "$NEED" pdf "http://example.test/"
+arg_error batchurls-no-file   'url-file' "$NEED" batch-urls
+arg_error rawjs-no-script     'script.js' "$NEED" -f
+[ -f "$T/o.pdf" ] && no arg-no-file 'a PDF was written for a refused pdf' || ok arg-no-file 'no file written'
+# The two lane scripts say it in their own words, with the same code.
+OUT=$(PICKLE_ULTRA_STATE_DIR="$T/fe2" bash "$TREE/bin/fetch.sh" 2>&1); RC=$?
+[ "$RC" = 2 ] && printf '%s' "$OUT" | grep -q 'URL 누락' && ok fetch-no-url 'rc=2 · URL 누락' || no fetch-no-url "rc=$RC $OUT"
+OUT=$(PICKLE_ULTRA_STATE_DIR="$T/ba2" bash "$TREE/bin/batch.sh" 2>&1); RC=$?
+[ "$RC" = 2 ] && printf '%s' "$OUT" | grep -q 'steps-file 누락' && ok batch-no-file 'rc=2 · steps-file 누락' || no batch-no-file "rc=$RC $OUT"
+# A value that starts with a dash is still expressible after `--` (the option
+# rule and this one must not close that door).
+OUT=$(PICKLE_ULTRA_STATE_DIR="$T/ae-dash" bash "$TREE/bin/run.sh" type "http://example.test/" '#q' -- -5 2>&1); RC=$?
+case "$OUT" in
+  *'누락'*) no dash-value "the text '-5' was read as missing" ;;
+  *) ok dash-value "'-- -5' is not an argument error (rc=$RC)" ;;
+esac
+
 # ---- 5. chain.sh: <mode> <url> and nothing else ------------------------------
 chain_refuse() { # name, expected word, args...
   local name="$1" word="$2"; shift 2

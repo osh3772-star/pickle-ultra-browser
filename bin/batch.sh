@@ -20,7 +20,14 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/pu-config.sh"
-STEPS="${1:?usage: batch.sh <steps-file>}"
+# P-74 (na9 20차, 2026-12-02): the steps file is a required positional — a missing
+# one is an argument error (2) with one sentence, not the shell's `line: 1:
+# usage: …` and exit 1 (which this tree's page failures use).
+if [ -z "${1:-}" ]; then
+  echo "batch.sh: steps-file 누락 (usage: batch.sh <steps-file>)" >&2
+  exit 2
+fi
+STEPS=$1
 [ -f "$STEPS" ] || { echo "batch.sh: steps file not found: $STEPS" >&2; exit 1; }
 
 START=$(date +%s.%N)
