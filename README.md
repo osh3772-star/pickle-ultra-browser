@@ -534,6 +534,32 @@ Install configuration (sheet id, agent name) lives in
   --tile` says those flags are not in this build; and `fetch.sh` never hands a
   dash-leading URL to curl — measured here, `fetch.sh "-K<file>"` made curl read
   that file as its own configuration, so the request came from the file.
+- **A missing value or positional is an argument error, not a page failure
+  (na9 20차 P-74/P-82, ported 2026-12-02).** The same sweep's other half: `run.sh
+  read <url> --depth` used to end rc=1 with empty stderr (the `shift 2` failing
+  under `set -e`) and `${1:?usage: …}` printed the shell's `line 743: 1: usage: …`
+  with rc=1 — the code a page failure uses, so a typo read as a site that
+  refused. Now every lane's required value/positional (`--depth`, pdf
+  `--paper/--margin/--scale`, the target of click/type/check/extract/shot/pdf/
+  batch-urls, `-f`, `batch.sh`'s steps file, `fetch.sh`'s URL) answers exit 2 with
+  one sentence naming it, before a browser, a socket or a request. `-- -5` still
+  passes a dash-leading value.
+- **A `plan.json` says only what the replay gate defines (na9 20차 P-77, ported
+  2026-12-02).** An unknown key used to be dropped: `"limt": 50` ran with the
+  default cap, `"signals"` instead of `"signal"` turned the `auth_check` signal
+  off, and `"concurrency": true` counted as 1 because `Number(true)` is 1. Now
+  the plan's keys and each step's keys are compared with the three ops this build
+  has (`goto`, `auth_check`, `fetch_extract`) before Chrome opens; a wrong type is
+  refused rather than coerced, and a count outside the expected range is printed
+  as `plan_schema_warning=` (silenced by `--quiet`) — `node bin/plan-replay.mjs
+  --help` lists the options, `bin/plan-schema.mjs` is the rule.
+- **The test runner's own lists are checked (na9 20차 P-75, ported 2026-12-02).**
+  `ALL` and the `case` labels are two lists that can disagree, and a suite can be
+  written and then never run again by the command that claims "everything":
+  `tests/test-rate-limit.sh` and `tests/test-vault-route.sh` are in that state
+  today (they are named in the registry with their reason, and the suite says so
+  on every run). `bash tests/test-suite-registry.sh` fails when a new suite is
+  neither dispatched nor declared, and when a declared row stops being true.
 - **The line says the document's own HTTP status (na9 18차 P-61, ported
   2026-12-01).** `open`/`read` now carry `http=<n>` when the site answered with
   an error page (>= 400) — before this port the browser lane measured the status

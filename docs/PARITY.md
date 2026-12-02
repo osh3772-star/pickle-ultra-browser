@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -239,6 +239,36 @@ path is unchanged; daemon stopped afterwards, 0 Chrome processes left.
 | `.gitignore` `browser/` (CAPTCHA/2FA screenshots) | Already here since `11ebd44`, same comment. |
 | their `dist/` bundles, their new suites as files, `port-queue.md` | Always rebuilt here / re-hosted in this tree's runner / not this tree's format. |
 | ai-gw `APP_ERROR_RE` fix (app error card saved as `status=ok`) | Another repository — `pickle-ai-gw`, and already in it: `ec4f470` pulled on 2026-12-02, `tests/run-tests.sh` **794 PASS / 0 FAIL**. |
+
+## 20차 drop (2026-12-02): three items taken (P-74, P-77, P-75), the rest held
+
+The 20차 patch is again cumulative from `11ebd44` (276 files, +61,658 −1,429),
+and its own report lists six finished items (`P-74`, `P-75`, `P-77`, `P-80`,
+`P-81`, `P-82`) plus the `--tile` clamp. Their tree carries eleven ops and a
+`state save/load` store; this one has three ops and no store, so the items were
+judged one by one against `562ce7c` and wired by hand where the defect exists
+here. Measured on `562ce7c` before the port: **17 of the new argument assertions
+fail**, an unknown key in `plan.json` reaches Chrome, and two written suites are
+never run (see below).
+
+### 20차 — taken
+
+| id | what this tree was missing (measured 2026-12-02) | what was taken | tests |
+|---|---|---|---|
+| P-74 + P-82 | a **missing value or positional** was not an argument error. `run.sh read <url> --depth` ended rc=1 with empty stderr (the `shift 2` failing under `set -e`), and `${1:?usage: …}` printed the shell's `line 743: 1: usage: …` with rc=1 — the code this tree's page failures use, so a typo read as a site that refused. Twelve `${N:?}` sites in `run.sh`, four value options (`--depth`, pdf `--paper/--margin/--scale`), `batch.sh`'s steps file and `fetch.sh`'s URL had it. P-82 is the three lanes their sweep left (`waitstate`/`check`/`select`); only `check` exists here | `opt_value`/`need_arg` in `bin/run.sh` (one sentence, exit 2, before a browser, socket or request — the same place `opt_refuse` refuses an unknown option), applied to all twelve `${N:?}` sites this tree had (incl. `-f`, checked before `arm_idle`) and the four value options, plus `batch.sh`/`fetch.sh` in their own words | `tests/test-arg-guard.sh` **47/0** (was 28/0): 15 new assertions — value-option-with-none (silent rc=1 before), each lane's missing positional (shell text + rc=1 before), `-- -5` still expressible, no verdict line, no socket, no file. On `562ce7c` the same 15 are **17 FAIL** in the suite (the two lane scripts included) |
+| P-77 | an unknown key in `plan.json` was **dropped, not refused**: `"limt": 50` on `fetch_extract` ran with the default cap, `"signals"` instead of `"signal"` turned the `auth_check` signal off (the check is guarded by `s.signal !== undefined`), and `"concurrency": true` passes as 1 because `Number(true)` is 1. Nothing compared the plan's keys to the runner's | `bin/plan-schema.mjs` (new, pure: the plan keys and the step keys of THIS tree's three ops — `params`/`concurrency` are real `fetch_extract` keys here — plus `foreach` only where expansion happens, and type checks that do not coerce), called once from `validatePlan()` so the refusal stays pre-flight; range warnings are printed as `plan_schema_warning=` unless `--quiet` | `tests/plan-schema-cases.mjs` **22/0** + `tests/test-plan-schema.sh` **30/0** (module cases, syntax, five end-to-end refusals through `plan-replay`, no socket); on `562ce7c` the same suite is **1 PASS / 7 FAIL** and the unknown-key plan **starts a daemon** |
+| P-75 | `ALL` and the `case` labels are two lists that can disagree, and a suite can be written, measured by hand and never run again. Measured here: `tests/test-rate-limit.sh` (143 lines) and `tests/test-vault-route.sh` (118 lines) are named nowhere in `run-tests.sh` and not run by any suite it dispatches | `tests/test-suite-registry.sh` (new): `bash -n` of the three files, ALL parses and is unique, the `Suites:` comment names the same set, ALL ↔ labels both ways, every dispatched script exists, this suite is registered, and every `tests/test-*.sh` is dispatched directly or by a dispatched suite (one level — `portcases` runs `test-doctor-perms.sh`) or sits in `KNOWN_UNREGISTERED` with its reason; a stale row fails | `tests/test-suite-registry.sh` **10/0**; it reports `test-doctor-perms.sh(test-port-cases.sh)` as indirect and the two orphans as `not dispatched (by decision)` |
+
+### 20차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| `--tile` clamp (`tile_capped=1 tile_req=`, `tileClamp`/`tileNote`, `shot-plan` fields) | It clamps a `shot --full --tile N` band capture against the window height. `shot` here is viewport only and `--tile` is refused by name (P-69 row); the band loop, `band_px=` and `tile_req=` sit on machinery this tree never took (13차/17차/19차 “not taken”, P-39). Nothing to clamp until `shot --full` exists — and their own report keeps `mut=` sample work open. |
+| P-80 `doccli` (usage↔`skills/pickle-ultra-browser/SKILL*.md` both ways) | Their document pair is a `skills/` tree this repo does not have; the comparison would have to be rewritten against `README.md`. The defect it locks — help promising a flag the parser refuses — was checked by hand here: the README's only mentions of `--full/--tile/--leann` are the P-69 note that they are refused. Candidate, not a port. |
+| P-80 `state load --no-verify` documentation, P-81 (`ls_dropped=`/`ls_skipped=` on load) | Both ride on `state save/load/check` (`bin/state-file.mjs`), which this tree has never had (13차 P-14/P-33, 18차 P-67, 19차 P-70). A report about a store that is not here would be a field with no referent. |
+| P-76, P-78, P-79 | Not in the 20차 report and not in its patch (`grep P-76/P-78/P-79` = 0 hits): their queue, not their work. Nothing to judge. |
+| `commit_missing` A/B samples (§3), the regression totals (§5), `ai-gw` `c0307a7` (§7) | Research on their fork's diagnostics, numbers for their 276-file tree, and another repository (`pickle-ai-gw`, already ahead here). No code to take. |
+| their `dist/`, their new suites as files, `install-logs/`, `port-queue.md` | Always rebuilt here / re-hosted in this tree's runner / not source / not this tree's format. |
 
 ## 13차 — deliberately not taken
 
