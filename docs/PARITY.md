@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02, 21차 2026-12-02)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02, 21차 2026-12-02, 22차 2026-12-03)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -312,3 +312,28 @@ Their patch is cumulative from `11ebd44` again (296 files, +62,168 −840); the 
 | `--tile` `mut=` samples (§4), `ai-gw` `9a37ab4` round trips and the Gemini consults (§5), the regression totals (§6) | Samples from their fork's `shot --full --tile` (this tree's `shot` is viewport only and refuses `--tile` by name, P-39), and another repository (`pickle-ai-gw`, already ahead here). No code to take. |
 | Upstream `562ce7c` commits (§3: `78e0c82`, `f4e9d66`, `2e04bf5`, `dd8f93f`, `562ce7c`) | Verified here, not taken because already deeper: P-69 unknown option (`run.sh` `opt_refuse`, `argguard` 47), P-71 `chain.sh` two arguments and `fetch.sh` one (`test-chain-vault.sh`), P-72 `batch.sh` step grammar (`tests/test-arg-guard.sh` §7: a broken step is a failed step, `steps=4 ok=0 fail=4`). `dd8f93f`'s `test-arg-guard.sh` asserts that `shot` does **not** accept `--full/--clip/--ref/--tile` — in this tree those are refused too, but the file also pins their wording and their extra assertions are written against a larger parser; taken as-is it would pin another tree's contract. `562ce7c` is docs. |
 | their `dist/`, `skills/` tree, `install-logs/`, `port-queue.md`, new suites as files | Always rebuilt here (and `plan-replay` is not bundled), documents for commands this tree lacks, not source, not this tree's format, and re-hosted in this runner's style. |
+
+## 22차 drop (2026-12-03): one item taken
+
+Their patch is cumulative from `11ebd44` again (272 files, +63,820 −804); the
+pure 22차 delta is four things — two `ready` patches from their 37·38차
+(`P-85` config.env, `P-86` state-file `_pickle` meta), a return to the 21차
+recovery order in the daemon's navigate, an `ai-gw` upstream merge, and their
+own regression numbers. Measured on this tree before each decision.
+
+### 22차 — taken
+
+| id | what this tree was missing (measured 2026-12-03) | what was taken | tests |
+|---|---|---|---|
+| P-85 | `config.env` is the one file this tree *sources*, and it was applied with no witness. Measured here: `PICKLE_ULTRA_HEADLESS = 1` (spaces around `=`) → `run.sh` dies rc=127 before any command (bash ran a command with that name under `set -e`); `PICKLE_ULTRA_EPHEMERAL=1` with a CRLF → value `1\r`, every `= "1"` reads it off; `PICKLE_ULTRA_EPHEMERAL=true` → off; `PICKLE_ULTRA_HEADLES=0` → exported and read by nobody, no note | `bin/config-schema.mjs` (new, pure: a line is `not-assignment`/`bad-key`/`extra-words`/`unbalanced-quote`, a value is `bad-value` for the typed keys, a repeated key with a different value is `duplicate`, a Windows ending is `crlf`, an unknown `PU_*`/`PICKLE_ULTRA_*` key is `unknown-key` with a nearest-name suggestion, and a foreign variable is left alone. The vocabulary is read from `bin/*.sh|mjs|py`, not written twice; `TYPED` is exactly the 8 keys `config.env.example` documents, and the suite compares them both ways). `pu-config.sh` gains the runtime witness: a line that is not `KEY=VALUE` is named on stderr, a file `bash -n` refuses is **not sourced at all**, and `set -e` is suspended for the source only (`PU_CONFIG_SKIP_CHECK=1` restores the old path). `doctor.sh` prints `config-values` (PASS/WARN) and `config-syntax` (FAIL, never critical) | `tests/test-config-schema.sh` **62/0** — the module's judgements, the `TYPED`↔example lock, the runtime A/B (before: the same file is rc=127; after: rc=0, the line is named, the rest applies), and doctor's three lines on a fake tree. Suite registered as `configschema` |
+
+### 22차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| P-86 (`_pickle` block of a `state save` file read through `readMeta()`: closed key set, version named, landing URL limited to absolute `http(s)` without credentials) | The store it describes is not in this tree: no `bin/state-file.mjs`, no `state save/load/check` command, no `_pickle` key anywhere (`git grep _pickle` = 0). The only `--state-file` here is `vault-login`'s **output** record (written, never read back), which has no `_pickle` block. Same premise as P-14/P-33/P-67/P-70, held since 10·13·19·20차. The rule would sit in front of a reader that does not exist. |
+| `commit_missing` → reload-first recovery (`reloadStepPlan`, `PU_NAV_RECOVER_RELOAD=skip`, `reload_failed=1` + one more navigate, removal of the weight-based skip) | Two reasons. The mechanism is absent: this `goto()` is a load waiter with a 15s timeout and no loaderId/commit check, there is no `nav-diag`, no `recover-plan.mjs`, no `recover=` field (13·16·18·19·20·21차, unchanged), so `reload_failed=1` would print on a line that never prints `recover=`. And their own 22차 measurement **refuted** the hypothesis this item started from — skip-first gave `recover_ok=0` 2/2 (556·576ms) while reload recovered in 473ms — so the item's net change is a return to 21차's order plus one fallback inside a path this tree does not have. Porting the vocabulary without the signal would ship the same empty field 19·20차 refused. |
+| `ai-gw` upstream `c43c480` (`b1d67cc` + three chat-cleanup fixes) and its live round trips, the Gemini consults, the leftover-conversation report | Another repository (`pickle-ai-gw`, already ahead here), and their account state — no code for this tree. |
+| Their regression totals (103 suites / 2,100 PASS, framespop 107, `dist/` rebuild, doctor 20) | Their tree's numbers, not a claim about this one. |
+| `tests/run-tests.sh` thread gate / `drain_after` leak stop (the 23차 candidate: stop + sleep after `leaks=1`) | This runner is a different, smaller runner and already stops the previous daemon before each browser suite; the gate and `drain_after` are their fork's internals, recorded "not taken" in 13차 (`nav-diag`, `drain_after`, framespop group split). Their §4 also shows the leak path is still open on their side — it is a 23차 item for them, not a fix to take. |
+| `.gitignore` `browser/`, `skills/` documents, `dist/` bundles, new suite files, `port-queue.md` | `browser/` is already ignored here; the skill documents describe commands this tree does not have; `dist/` is always rebuilt here with `bin/build-dist.mjs`; suites are re-hosted in this runner's style (as in every earlier drop). |

@@ -150,6 +150,27 @@ done
 # --- config -----------------------------------------------------------------
 if [ -f "$PU_HOME/config.env" ]; then ok "config" "$PU_HOME/config.env present"
 else skip "config" "no config.env — defaults apply (copy config.env.example if you need overrides)"; fi
+# P-85 (na9 37차, 2026-12-02): "present" is not "applied". This file is SOURCED,
+# so a line bash runs as a command used to kill every command with rc=127, a
+# Windows line ending made `= "1"` miss, and a typo'd key was exported to
+# nobody — silently. pu-config.sh names a line it could not apply (the runtime
+# witness); the full rule (value shapes, \r, duplicates, a key this tree never
+# reads) is bin/config-schema.mjs, and this block keeps no second copy of it.
+CFG_PATH="$(pu_config_path)"
+if [ ! -f "$CFG_PATH" ]; then
+  : # the line above already said so
+elif [ "${PU_CONFIG_STATUS:-}" = syntax ]; then
+  bad "config-syntax" "$CFG_PATH is not valid shell, so NOTHING in it was applied (every setting is its default) — see the pu-config line above; fix it, then run this check again" 0
+elif command -v node >/dev/null 2>&1 && [ -f "$HERE/config-schema.mjs" ]; then
+  CFG_LINE="$(node "$HERE/config-schema.mjs" --tree "$PU_HOME" "$CFG_PATH" 2>/dev/null | head -1)"
+  case "$CFG_LINE" in
+    config=ok*) ok "config-values" "every line is applied (${CFG_LINE#config=ok })" ;;
+    config=bad*) warn "config-values" "$CFG_LINE — a line there is not applied as written; name them: node bin/config-schema.mjs (no browser, exit 0)" ;;
+    *) skip "config-values" "the checker answered '${CFG_LINE:-nothing}'" ;;
+  esac
+else
+  skip "config-values" "node not found — the rule lives in bin/config-schema.mjs"
+fi
 
 # --- dist bundles ------------------------------------------------------------
 # dist/ is what an install without esbuild runs, so "are the bundles there and

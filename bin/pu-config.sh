@@ -15,7 +15,98 @@ PU_ROOT="${PU_ROOT:-$(dirname "$PU_HOME")}"
 # Where node / awk / chrome-deps live (pickle-bootstrap.sh fills this in).
 PU_TOOLS="${PU_TOOLS:-$PU_HOME/.tools}"
 
-if [ -f "$PU_HOME/config.env" ]; then
+# --- config.env --------------------------------------------------------------
+# The tree's one SOURCED file, and until P-85 (na9 37차, 2026-12-02) the only
+# settings file applied with no witness at all. Measured on this tree
+# (2026-12-03) before the change:
+#
+#   * `PICKLE_ULTRA_HEADLESS = 1` (spaces around `=`) is valid shell, so bash ran
+#     a command named PICKLE_ULTRA_HEADLESS. run.sh sources this file under
+#     `set -e`, so EVERY command died with rc=127 and one line of bash's text;
+#     the line the author wrote never set anything.
+#   * A file edited on Windows keeps a trailing \r, so `PICKLE_ULTRA_EPHEMERAL=1`
+#     became "1\r" and every `[ "$x" = "1" ]` in the tree read it as off.
+#   * A typo'd key was exported by `set -a` and read by nobody.
+#
+# Three rules, and each answer has exactly one home:
+#   * a line that is not KEY=VALUE is NAMED here (the runtime witness) and again
+#     by bin/config-schema.mjs (the full rule: value shapes, \r, duplicates, a
+#     key this tree never reads). doctor and the tests read that same module.
+#   * a file bash cannot parse is NOT sourced — half a file is worse than none,
+#     and "nothing was applied" cannot be mistaken for "applied".
+#   * otherwise it is sourced exactly as before, with `set -e` suspended for the
+#     source only: one unusable line must not kill the command that merely
+#     wanted its settings (before this, it did).
+#
+# PU_CONFIG_SKIP_CHECK=1 turns the checks off (a benchmark may not want them).
+pu_config_path() { printf '%s/config.env' "$PU_HOME"; }
+
+# The first line that is not an assignment, or nothing. Pure bash: no fork per
+# line, and it works when node is missing (diagnosis must not need the runtime).
+pu_config_badline() { # <file> -> "<n>" | ""
+  local n=0 line rest
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    rest="${line#"${line%%[![:space:]]*}"}"
+    case "$rest" in ''|'#'*) continue ;; esac
+    case "$rest" in
+      export[[:space:]]*) rest="${rest#export}"; rest="${rest#"${rest%%[![:space:]]*}"}" ;;
+    esac
+    if ! [[ $rest =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then printf '%s\n' "$n"; return 0; fi
+  done < "$1"
+  return 0
+}
+
+# The first assignment line that ends with a carriage return (a file edited on
+# Windows). It is applied — `= "1"` just never matches afterwards.
+pu_config_crlf() { # <file> -> "<n>" | ""
+  local n=0 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case "$line" in
+      *$'\r') case "${line%$'\r'}" in ''|'#'*) ;; *) printf '%s\n' "$n"; return 0 ;; esac ;;
+    esac
+  done < "$1"
+  return 0
+}
+
+PU_CONFIG_STATUS=""
+if [ -f "$PU_HOME/config.env" ] && [ "${PU_CONFIG_SKIP_CHECK:-0}" != 1 ]; then
+  __pu_cfg="$(pu_config_path)"
+  __pu_bad="$(pu_config_badline "$__pu_cfg")"
+  __pu_crlf="$(pu_config_crlf "$__pu_cfg")"
+  if ! bash -n "$__pu_cfg" 2>/dev/null; then
+    # `|| true`: with pipefail on (run.sh sets it) the pipeline carries bash -n's
+    # exit 2, and a failing command substitution would abort the caller here.
+    __pu_why="$(bash -n "$__pu_cfg" 2>&1 >/dev/null | head -1 | sed 's/^[^:]*: //' || true)"
+    PU_CONFIG_STATUS="syntax"
+    export PU_CONFIG_STATUS
+    printf 'pu-config: config.env is not valid shell (%s) — the file was NOT applied: every setting in it is its default. Fix it, then: bash bin/doctor.sh\n' "${__pu_why:-syntax error}" >&2
+  else
+    PU_CONFIG_STATUS="ok"
+    if [ -n "$__pu_bad" ]; then
+      PU_CONFIG_STATUS="badline:$__pu_bad"
+      printf 'pu-config: config.env:%s is not a KEY=VALUE line — bash runs it as a command, so it sets nothing (the rest of the file still applies). Fix it, then: bash bin/doctor.sh\n' "$__pu_bad" >&2
+    fi
+    if [ -n "$__pu_crlf" ]; then
+      if [ "$PU_CONFIG_STATUS" = ok ]; then PU_CONFIG_STATUS="crlf:$__pu_crlf"; fi
+      printf 'pu-config: config.env:%s ends with a carriage return (a file edited on Windows) — the value keeps a trailing \\r, so comparisons like "= 1" miss it. Convert the file to LF line endings.\n' "$__pu_crlf" >&2
+    fi
+    export PU_CONFIG_STATUS
+    __pu_had_e=0
+    case "$-" in *e*) __pu_had_e=1 ;; esac
+    if [ "$__pu_had_e" = 1 ]; then set +e; fi
+    set -a
+    . "$__pu_cfg"
+    __pu_rc=$?
+    set +a
+    if [ "$__pu_had_e" = 1 ]; then set -e; fi
+    if [ "$__pu_rc" != 0 ] && [ -z "$__pu_bad" ]; then
+      printf 'pu-config: config.env: the last line applied returned status %s (see the line above) — the rest of the file was applied\n' "$__pu_rc" >&2
+    fi
+  fi
+elif [ -f "$PU_HOME/config.env" ]; then
   set -a; . "$PU_HOME/config.env"; set +a
 fi
 

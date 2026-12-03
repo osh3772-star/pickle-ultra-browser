@@ -575,6 +575,21 @@ Install configuration (sheet id, agent name) lives in
   before reading them, and `node bin/plan-replay.mjs --compile <dir>` runs that gate
   alone — no daemon, no Chrome (`tests/test-skill-schema.sh` 16/0,
   `tests/skill-schema-cases.mjs` 49/0).
+- **`config.env` is applied, or its lines are named (na9 37차 P-85, ported
+  2026-12-03).** It is the one settings file this tree *sources*, and it was
+  applied with no witness: measured here before the port, `PICKLE_ULTRA_HEADLESS
+  = 1` (spaces around `=`) made `run.sh` exit 127 before doing anything (bash ran
+  a command with that name under `set -e`), a file edited on Windows left `1\r`
+  so every `= "1"` read the flag as off, `PICKLE_ULTRA_EPHEMERAL=true` meant off,
+  and a typo'd key was exported to nobody. Now `bin/config-schema.mjs` names each
+  line that is not applied (`not-assignment`, `bad-key`, `extra-words`,
+  `unbalanced-quote`, `crlf`, `bad-value`, `duplicate`, `unknown-key` with a
+  suggestion), the vocabulary comes from `bin/*.sh|mjs|py` rather than a second
+  list, and `pu-config.sh` stops a file bash cannot parse from being sourced at
+  all (one unusable line no longer kills the command; `PU_CONFIG_SKIP_CHECK=1`
+  restores the old path). `bash bin/doctor.sh` prints `config-values` (PASS/WARN)
+  and `config-syntax` (FAIL, never critical) (`tests/test-config-schema.sh`
+  62/0).
 - **The test runner's own lists are checked (na9 20차 P-75, ported 2026-12-02).**
   `ALL` and the `case` labels are two lists that can disagree, and a suite can be
   written and then never run again by the command that claims "everything":
