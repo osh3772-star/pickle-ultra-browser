@@ -348,3 +348,51 @@ pu_http_mode_ok() { # the --fail-http value a caller may pass (0 = known)
   case "${1:-}" in off|all|4xx|5xx) return 0 ;; esac
   return 1
 }
+
+# --- what a judgment line may show of a URL (P-87, na9 39차, ported 2026-12-03) ---
+# The verdict line's `url=` is the page's real address (location.href), so it carries
+# whatever the site put in it: a magic link's `?code=`, an OAuth redirect's
+# `?access_token=`, a reset link's `?token=`, a signed download's `?sig=`. That line is
+# the one README tells a caller to copy into its log, and the `state` family already
+# refuses to print a cookie's name, value or domain — the URL was the one field outside
+# that rule. Measured on this tree before the rule (2026-12-03): a landing on
+# http://127.0.0.1:<port>/auth?code=SECRETVALUE123&state=xyz printed the code.
+#
+# The rule itself lives in ONE module, bin/url-mask.mjs (scheme/host/path and the
+# order of parameters kept; a value becomes <masked> only when its NAME is a
+# credential name; `masked=N` is appended when anything was hidden; a URL with
+# nothing to hide comes back byte-identical). These helpers are the only shell
+# entry, so a new verdict line inherits the rule by going through result_line().
+#
+#   pu_url_fields "<verdict tail>"  -> that tail, masked (used by result_line)
+#   pu_url_lines                    -> stdin, one report line at a time (batch re-print)
+#   pu_url_value "<bare url>"       -> the masked URL (a human line, no `url=` field)
+# The `?`/`#`/`@` test skips the process for the common URL (no query, no fragment,
+# no userinfo cannot hide anything), and every helper falls back to its input when
+# node is missing — masking must never turn a line into an error.
+pu_url_fields() {
+  local s="${1:-}" out node
+  [ -n "$s" ] || { printf '%s' "$s"; return 0; }
+  case "$s" in *'?'*|*'#'*|*'@'*) ;; *) printf '%s' "$s"; return 0 ;; esac
+  node="$(pu_node 2>/dev/null || true)"
+  [ -n "$node" ] || { printf '%s' "$s"; return 0; }
+  if out=$(printf '%s' "$s" | "$node" "$PU_BIN/url-mask.mjs" --fields 2>/dev/null); then
+    [ -n "$out" ] && { printf '%s' "$out"; return 0; }
+  fi
+  printf '%s' "$s"
+}
+pu_url_lines() { # stdin -> stdout, each line masked on its own
+  local node
+  node="$(pu_node 2>/dev/null || true)"
+  [ -n "$node" ] || { cat; return 0; }
+  "$node" "$PU_BIN/url-mask.mjs" --lines 2>/dev/null || cat
+}
+pu_url_value() { # a bare URL (a human line, no `url=` field) -> the masked URL
+  local s="${1:-}" out node
+  [ -n "$s" ] || { printf '%s' "$s"; return 0; }
+  case "$s" in *'?'*|*'#'*|*'@'*) ;; *) printf '%s' "$s"; return 0 ;; esac
+  node="$(pu_node 2>/dev/null || true)"
+  [ -n "$node" ] || { printf '%s' "$s"; return 0; }
+  out=$("$node" "$PU_BIN/url-mask.mjs" --url "$s" 2>/dev/null) || out=""
+  printf '%s' "${out:-$s}"
+}

@@ -51,7 +51,7 @@ run.sh <cmd>
   keep | resume               유휴 자동 종료 끄기 / 다시 켜기 (세션·쿠키 유지)
   status | warm | stop        데몬 상태 / 미리 기동 / 종료
   doctor                      환경 점검 (Node·Chromium·공유 라이브러리·권한) — 종료코드 0이면 정상
-%%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] next=<none|builtin-browser|builtin-browser-vault|ultra-vault-login>
+%%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] [masked=<n>] next=<none|builtin-browser|builtin-browser-vault|ultra-vault-login>
 프로필(쿠키·세션): <tree>/.state/profile  (PICKLE_ULTRA_PROFILE로 변경)
 일회성 조회: PICKLE_ULTRA_EPHEMERAL=1 → 임시 프로필(/dev/shm 또는 /tmp), 종료 시 삭제
 USAGE
@@ -161,7 +161,12 @@ esac
 START=$(date +%s.%N)
 elapsed() { awk -v s="$START" -v e="$(date +%s.%N)" 'BEGIN{printf "%.1f", e-s}'; }
 result_line() { # mode status code chars next [extra]
-  echo "%%CHAIN%% lane=L1 mode=${1} status=${2} code=${3} elapsed_s=$(elapsed) chars=${4}${6:+ ${6}} next=${5}$(snap_extra_note)$(outcome_note)"
+  # P-87 (na9 39차, ported 2026-12-03): the tail's URL fields go through the one
+  # masking rule (bin/url-mask.mjs, via pu_url_fields) before they reach the line.
+  # One place, so a field added later cannot quietly print a site's `?token=`.
+  local __tail="${6:-}"
+  if [ -n "$__tail" ]; then __tail=$(pu_url_fields "$__tail"); fi
+  echo "%%CHAIN%% lane=L1 mode=${1} status=${2} code=${3} elapsed_s=$(elapsed) chars=${4}${__tail:+ ${__tail}} next=${5}$(snap_extra_note)$(outcome_note)"
 }
 # Where the tab ended up (P-27): the verdict's url= is the landing document, so
 # a caller that asked for example.com/checkout and got login.other.example reads
@@ -1157,7 +1162,7 @@ EOF
       type)
         VNOTE=$(node "$HERE/value-facts.mjs" --meta "$META" 2>/dev/null || true)
         [ -n "$VNOTE" ] && echo "run.sh: $VNOTE" >&2
-        echo "$FINALURL (chars=$NCHARS) value=\"$(jget "$META" value)\"$(type_value_fields "$META")" ;;
+        echo "$(pu_url_value "$FINALURL") (chars=$NCHARS) value=\"$(jget "$META" value)\"$(type_value_fields "$META")" ;;
       shot)
         BYTES=$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0)' "$OUTPNG")
         if [ "${BYTES:-0}" -le 0 ]; then result_line "$ACT" fail F-EMPTY 0 none "url=$FINALURL path=$OUTPNG"; exit 1; fi
@@ -1165,8 +1170,8 @@ EOF
       check)
         # What the page holds, in one human line; the `key=value` fields are added
         # to the verdict line below (CKLN).
-        echo "$FINALURL (chars=$NCHARS) $CKLN" ;;
-      *) echo "$FINALURL ($NCHARS chars)" ;;
+        echo "$(pu_url_value "$FINALURL") (chars=$NCHARS) $CKLN" ;;
+      *) echo "$(pu_url_value "$FINALURL") ($NCHARS chars)" ;;
     esac
     ALANDED=$(landed_fields "$URL" "$FINALURL" 0)
     DIALOGF=$(jget "$META" dialog)
@@ -1325,14 +1330,16 @@ if [ "${1:-}" = "batch-urls" ]; then
     U=$(printf '%s' "$U" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     [ -z "$U" ] && continue
     case "$U" in \#*) continue ;; esac
-    case "$U" in *[[:space:]]*) echo "batch-urls: 공백 포함 URL 건너뜀: $U" >&2; continue ;; esac
+    case "$U" in *[[:space:]]*) echo "batch-urls: 공백 포함 URL 건너뜀: $(pu_url_value "$U")" >&2; continue ;; esac
     echo "read $U" >> "$STEPS"
   done < "$LIST"
   BOUT=$(mktemp "$TMPDIR/batch-out-XXXXXX.txt")
   BRC=0
   "$HERE/batch.sh" "$STEPS" > "$BOUT" 2>/dev/null || BRC=$?
   # 단계 헤더의 URL을 그 단계의 %%CHAIN%% 줄에 url= 로 붙인다 (URL마다 한 줄 계약).
-  python3 - "$BOUT" <<'PY'
+  # P-87: the requested URL is put on the line here, outside result_line(), so it is
+  # masked on the way out (pu_url_lines, one line at a time).
+  python3 - "$BOUT" <<'PY' | pu_url_lines
 import sys, re
 cur = ""
 for line in open(sys.argv[1]):

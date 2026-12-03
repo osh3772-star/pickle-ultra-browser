@@ -203,5 +203,38 @@ class Cli(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
 
+class Contract(unittest.TestCase):
+    """What a caller may rely on in the engine's stdout (P-96, na9 45차, ported 2026-12-03).
+
+    The engine prints one JSON object and `code` is the only field the harness reads:
+    bin/detect-code.sh, bin/fetch.sh and bin/run.sh map it onto their own codes and turn
+    anything else into F-DETECT. `PU_DETECT_ENGINE` is the test seam that swaps the
+    engine (tests/test-detect-failure.sh points it at /bin/false), so the key set and the
+    type of each value are the contract a replacement engine has to keep; `signals` is
+    the evidence it may print for a human, not a promise to a caller. These two tests
+    keep that sentence true.
+    """
+
+    CODES = {"-", "F-AUTH", "F-BOT", "F-IP", "F-EMPTY", "F-RATE", "F-SERVER",
+             "F-NOTFOUND", "F-NET", "F-TIMEOUT", "F-DETECT"}
+
+    def test_top_level_keys(self):
+        v = verdict(page("Inventory", LONG * 2))
+        self.assertEqual(sorted(v), ["code", "engine", "reason", "score", "signals"])
+
+    def test_every_value_has_the_documented_type(self):
+        cases = (
+            verdict(page("Inventory", LONG * 2)),
+            verdict(page("Forbidden", "<p>no</p>"), 403),
+            verdict(page("Sign in", "<h1>로그인이 필요합니다</h1><form><input type=\"password\"></form>"), 200),
+        )
+        for v in cases:
+            self.assertIn(v["code"], self.CODES)
+            self.assertIsInstance(v["engine"], str)
+            self.assertIsInstance(v["reason"], str)
+            self.assertIsInstance(v["score"], int)
+            self.assertIsInstance(v["signals"], dict)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

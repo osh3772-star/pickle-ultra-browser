@@ -332,6 +332,21 @@ not the one that was asked for, and where those differ by host the line says so:
 forced `m.` site). It is a warning, never a refusal — the wall may be the normal
 path. Same host, different path is not reported: that is every site's navigation.
 
+**What a landing address may show (`masked=`).** `url=` is the site's own address, and a
+site puts credentials in it — a magic link's `?code=`, an OAuth redirect's
+`?access_token=`, a reset link's `?token=`, a signed download's `?sig=`. Those are the
+lines a caller copies into its log, so a credential-named query value is replaced with
+`<masked>` (names match after lowercasing and dropping punctuation, so `access_token`,
+`accessToken` and `access-token` are one name; `code`, `key`, `sig` and `auth` match
+exactly, so `postcode=` and `monkey=` are left alone). Scheme, host, path and the order of
+the other parameters stay, userinfo becomes `…@`, an OAuth fragment
+(`#access_token=…`, or a 20+ character fragment) becomes `#<masked>`, and the line then
+carries `masked=<n>` so it never looks complete while a value is hidden. A URL with
+nothing to hide is printed **byte-identically**, so an ordinary page's line is unchanged.
+The rule is one module (`bin/url-mask.mjs`) applied where the line is built
+(`result_line()`), plus the bare `type`/`check`/`scroll` address line and `batch-urls`'
+re-print.
+
 **A dialog the page opened was answered for you.** A `confirm()`, `alert()`,
 `prompt()` or `beforeunload` that opens during an action is **dismissed** at once
 (accepting a `confirm()` may delete something; accepting `beforeunload` throws
@@ -530,6 +545,29 @@ Install configuration (sheet id, agent name) lives in
 `$PICKLE_ULTRA_HOME/inbox.tsv` (mode 0600, git-ignored).
 
 ## Limits
+
+- **A judgment line does not print what the site wrote into the address (na9 39차
+  P-87, ported 2026-12-03).** Before this port a landing on
+  `/auth?code=SECRETVALUE123&state=xyz` printed the whole address, token included —
+  measured on this tree against a local fixture. `url=` is `location.href`, and
+  README tells a caller to copy that line into its log. Now a credential-named query
+  value becomes `<masked>`, userinfo becomes `…@`, a token-shaped fragment becomes
+  `#<masked>`, and the line adds `masked=<n>`; everything else about the address
+  (scheme, host, path, parameter order) is unchanged, and a URL with nothing to hide
+  is byte-identical. `tests/test-url-mask.sh` (`urlmask`, 17 assertions) locks the
+  rule (75 cases), the shell entry and every site that builds a line.
+- **The test runner stops a browser a suite left behind (na9 23차, ported
+  2026-12-03).** `tests/run-tests.sh` used to stop the previous daemon only *before* a
+  hardcoded list of suites, and waited a flat `sleep 1`. Measured here: `guard` ended
+  with 11 Chrome processes / 127 threads, `selftest` with 11 / 126, and a single-suite
+  run kept them for good — on a host with `RLIMIT_NPROC=256` and ~128 threads per
+  browser tree, that is a quarter of the budget for the next suite. Now the runner
+  measures Chrome processes before and after every suite (`tests/drain.sh`), stops
+  what grew, waits for it to go (floor 1 s, budget 6 s), and after a leak in this run
+  also stops a survivor before the next suite; the summary line carries `leaks=`,
+  `drain_stops=`, `pre_stops=`. `PU_TEST_DRAIN=0` / `PU_TEST_PRESTOP=0` turn it off.
+  `tests/test-runner-gate.sh` (`runnergate`, 46 assertions) locks the policy against
+  the measured numbers and executes both ends with the probes stubbed.
 
 - **An argument a command does not take is refused, not dropped (na9 19차
   P-69/P-71/P-72, ported 2026-12-02).** Before this port `run.sh read <url>

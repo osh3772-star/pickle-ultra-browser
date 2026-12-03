@@ -8,15 +8,20 @@
 #         doctor intake intake-file detectfail vaultlogin planguard startup
 #         snapfold resend axhash pdf portcases check portlive typelive keepalive
 #         sheetdrop doctorprobe startlock doctorprocs selname httpstatus opendiff
-#         argguard planschema suiteregistry skillschema configschema
+#         argguard planschema suiteregistry skillschema configschema urlmask
+#         runnergate
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TREE="$(dirname "$HERE")"
 . "$TREE/bin/pu-config.sh"
+# When a suite that just ran left a browser behind, and how long to wait after
+# stopping it (na9 23차, ported 2026-12-03): the rule lives in tests/drain.sh so it
+# can be tested without a regression run.
+. "$HERE/drain.sh"
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -65,6 +70,9 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     suiteregistry) out=$(bash "$HERE/test-suite-registry.sh" 2>&1); rc=$? ;;
     # P-85 (na9 37차, 2026-12-02): config.env — applied, or its lines named.
     configschema) out=$(bash "$HERE/test-config-schema.sh" 2>&1); rc=$? ;;
+    # P-87/P-96/drain.sh (na9 23차, 2026-12-03): URL masking and the runner gate.
+    urlmask)   out=$(bash "$HERE/test-url-mask.sh" 2>&1); rc=$? ;;
+    runnergate) out=$(bash "$HERE/test-runner-gate.sh" 2>&1); rc=$? ;;
     *) echo "unknown suite: $name" >&2; return 2 ;;
   esac
   # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]".
@@ -100,7 +108,10 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
 FAILED=0; SUM=""
 for s in "$@"; do
   echo "RUN  $s"
+  drain_before "$s"
+  DRAIN_T0="$(pu_host_threads 2>/dev/null || echo 0)"; DRAIN_C0="$(pu_chrome_procs 2>/dev/null || echo 0)"
   line=$(run_suite "$s"); rc=$?
+  drain_after "$s" "$DRAIN_T0" "$DRAIN_C0"
   echo "$line"
   SUM="$SUM
 $line"
@@ -110,5 +121,5 @@ done
 echo "======================================================================"
 sum_of() { printf '%s\n' "$SUM" | grep -oE "$1=[0-9]+" | cut -d= -f2 | awk '{s+=$1} END{print s+0}'; }
 p=$(sum_of PASS); f=$(sum_of FAIL); sk=$(sum_of SKIP)
-echo "run-tests: suites=$(echo "$@" | wc -w) failed_suites=$FAILED PASS=${p:-?} FAIL=${f:-?} SKIP=${sk:-0}"
+echo "run-tests: suites=$(echo "$@" | wc -w) failed_suites=$FAILED PASS=${p:-?} FAIL=${f:-?} SKIP=${sk:-0} leaks=$DRAIN_LEAKS drain_stops=$DRAIN_STOPS pre_stops=$PRE_STOPS"
 [ "$FAILED" -eq 0 ]
