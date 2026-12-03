@@ -94,9 +94,26 @@ the default for the jobs that fit nothing below.
 
 **Default chain `L0 → L1 → host browser`** — ordinary public reads and one-off lookups.
 
+**Let a model plan it — only when nothing above fits and one is configured**
+
+- **A site with no skill, and a one-line instruction** — `bin/nl-run.sh "<instruction>" --url <url>`
+  decides once, by fact: `skills/<host>/skill.json` exists → its plan runs (`route=script`);
+  otherwise, if `PU_LLM_BASE_URL`, `PU_LLM_MODEL` and the variable named by `PU_LLM_KEY_ENV`
+  are set → the model returns a few steps and `run.sh` runs them (`route=llm`); neither →
+  the default chain (`route=chain`). Nothing is installed or started for this: no daemon,
+  no second service.
+- **The model judges, it does not drive.** Its plan may only name the commands this tree
+  already had (`read`, `open`, `scroll`, `extract`; `click`/`type` only with
+  `--allow-actions`), on the page's own origin, never a sign-in, checkout, payment or order
+  path. A plan that breaks a rule is refused as `F-PLAN` before a browser opens and
+  re-planned once; a second refusal is reported, not guessed around.
+- **The key stays outside the tree.** It is read from the environment variable the caller
+  names (or one variable from a file they name) and is never printed, logged or stored here.
+
 Judge on the nature of the job, not on a domain list: a domain table can only pre-confirm a
 route that measurement has already settled. Record the decision in one line when reporting, e.g.
-`route=host reason=payment` / `route=harness reason=watch` / `route=chain`.
+`route=host reason=payment` / `route=harness reason=watch` / `route=script skill=<host>` /
+`route=llm reason=model` / `route=chain`.
 
 ## What it is good at
 
@@ -138,6 +155,7 @@ in wall-clock time. This harness is built the other way round.
 | something that must stay open or playing for 20–30 minutes | the host agent's built-in browser | the daemon ends with the shell call; a tab cannot outlive it |
 | one page, read once, maybe a click | either | `chain.sh` already picks the cheapest lane; for a single page the difference is small |
 | a checkbox or radio that must end in a known state (consent, opt-in, a form an earlier step already touched) | **this harness** (`check`) | it reads the state first and presses only when it differs, so a retry converges instead of toggling; `click` cannot know which |
+| a site no skill covers, with a one-line instruction ("pull the links", "which plan is this account on") | **this harness** (`nl-run`) | the model plans a few steps once, the plan is checked against the same origin and command list, and the caller gets fields instead of a page |
 
 ## What this is not
 

@@ -9,7 +9,7 @@
 #         snapfold resend axhash pdf portcases check portlive typelive keepalive
 #         sheetdrop doctorprobe startlock doctorprocs selname httpstatus opendiff
 #         argguard planschema suiteregistry skillschema configschema urlmask
-#         runnergate
+#         runnergate nlroute
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
@@ -21,7 +21,7 @@ TREE="$(dirname "$HERE")"
 # can be tested without a regression run.
 . "$HERE/drain.sh"
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -73,6 +73,9 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     # P-87/P-96/drain.sh (na9 23차, 2026-12-03): URL masking and the runner gate.
     urlmask)   out=$(bash "$HERE/test-url-mask.sh" 2>&1); rc=$? ;;
     runnergate) out=$(bash "$HERE/test-runner-gate.sh" 2>&1); rc=$? ;;
+    # The judgement gate (2026-12-03): skill -> model plan -> chain, with a local
+    # fake model and stub executor, so no key and no Chrome are involved.
+    nlroute)   out=$(bash "$HERE/test-nl-route.sh" 2>&1); rc=$? ;;
     *) echo "unknown suite: $name" >&2; return 2 ;;
   esac
   # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]".

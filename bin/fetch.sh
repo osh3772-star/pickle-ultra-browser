@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # fetch.sh — L0 레인: 브라우저 없이 curl + 표준 라이브러리만으로 본문만 뽑는다.
 # Usage: fetch.sh <url>
+#        fetch.sh <url> --html-out FILE   (also keep the raw HTML it downloaded)
+# The second form exists for the judgement gate (bin/nl-run.sh): a planner can
+# choose a selector only from structure, and this lane has already downloaded
+# the document. The copy is written ONLY on a readable answer (`status=ok`), so
+# a blocked or sign-in page cannot quietly become a kept file to work around.
 # 마지막 stdout 줄은 항상 구조화 결과:
 #   %%CHAIN%% lane=L0 mode=read status=ok|fail code=<F-*> elapsed_s=<n> chars=<n> http=<code> next=<..>
 # 실패면 본문을 출력하지 않는다(진단은 stderr). 프록시 없음 — 이 환경은 직결.
@@ -19,6 +24,15 @@ if [ -z "${1:-}" ]; then
   exit 2
 fi
 URL=$1
+# --html-out FILE: keep the raw HTML this lane downloaded. Never printed; the
+# caller owns the path and it may be a relative one.
+HTML_OUT=""
+if [ "${2:-}" = "--html-out" ] && [ -n "${3:-}" ]; then HTML_OUT="$3"; fi
+keep_html() {
+  [ -n "$HTML_OUT" ] || return 0
+  mkdir -p "$(dirname "$HTML_OUT")" 2>/dev/null || true
+  cp "$HTML" "$HTML_OUT" 2>/dev/null || true
+}
 . "$HERE/pu-config.sh"
 # A URL a client passes must not be read by curl as one of its own options (P-71
 # port, na9 19차 2026-12-02). Measured here before this guard: `bin/fetch.sh
@@ -200,6 +214,7 @@ except Exception: print("")')
         fi
         if [ "$CODE" = "-" ] && [ "$CHARS" -ge "$MINCHARS" ]; then
           python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
+          keep_html
           cat "$TXT"; printf '\n'
           result ok - "$CHARS" "$HTTP" none "rate_retry=1 tries=2 wait_ms=$WAIT_MS${RA_FIELD:+ $RA_FIELD}${COOLDOWN:+ $COOLDOWN}"
           exit 0
@@ -223,6 +238,7 @@ if [ "$CHARS" -lt "$MINCHARS" ]; then
 fi
 # The host answered: whatever window a throttle left is over.
 python3 "$RATEWIN" ok "$URL" >/dev/null 2>&1 || true
+keep_html
 cat "$TXT"
 printf '\n'
 result ok - "$CHARS" "$HTTP" none "${RA_FIELD:+$RA_FIELD}${COOLDOWN:+ $COOLDOWN}"

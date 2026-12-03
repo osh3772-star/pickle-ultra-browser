@@ -363,3 +363,22 @@ blank-tab sentence. Measured on this tree before each decision.
 | `rebuild=tab` (`bin/cdp-daemon.mjs` `_recoverInProcess`/`_rebuildTab`), the blank-tab sentence (`reload=skipped reload_why=blank`), `bin/recover-plan.mjs` | This daemon has no in-process recovery, no `nav-diag`, no `recover=`/`reload=` fields and no `recover-plan.mjs` (13차~22차 "not taken", unchanged). Their item changes the *path* inside a subsystem this tree does not have; the vocabulary without the signal would print a field that always says nothing. Their own report says the evidence is a fake browser only. |
 | `ai-gw` `9cfd410` (rows wait + open this run's conversation URL), the Gemini consult, the regression totals, `--tile` `late_imgs`/band-boundary samples | Another repository (`pickle-ai-gw`), their account state, their fork's suite totals, and `shot --full --tile` (this tree's `shot` is viewport-only and refuses `--tile` by name, P-39). §4 of their report lists the band-boundary duplicate and the `late_imgs` meaning as unresolved for their own 24차 — samples, not code. |
 | their `dist/`, `skills/`, `port-queue.md`, new suites as files | Always rebuilt here, documents for commands this tree lacks, not source, and re-hosted in this runner's style. |
+
+## Judgement gate (2026-12-03): `route=script | llm | chain`
+
+Not a na9 drop — this one is the tree's own answer to a caller's rule: "if there is a
+script for the site, use it; if there is none and a model is configured, let the model
+decide from natural language; if there is no key, scripts only."
+
+| id | feature | where | how it was verified |
+|---|---|---|---|
+| NL-1 | one gate decides the route by fact, not by a domain table: `skills/<host>/skill.json` → `route=script` (its plan runs through `plan-replay`), else a configured model → `route=llm`, else the default chain → `route=chain` | `bin/nl-run.sh` (settings + config.env), `bin/nl-run.mjs` (route, read, plan, execute) | `tests/test-nl-route.sh` — route cases with and without each setting, an on-disk skill, `--no-llm`; `route=script` live against the installed `skills/lms.kyonggi.ac.kr` |
+| NL-2 | the model's plan is untrusted input and is held to a rulebook before anything runs: six commands, typed/length-checked arguments, same origin, no `user:pass@`, no sign-in/checkout/payment/order path, `click`/`type` only with `--allow-actions`, password fields refused | `bin/nl-plan.mjs` (`parsePlan`, `validatePlan`, `stepArgv`), `tests/nl-plan-cases.mjs` | 56 module cases (0 FAIL) plus end-to-end refusals: cross-origin → `F-PLAN` with nothing executed, click without permission → refused, both after exactly one re-plan |
+| NL-3 | the page is read by L0 first and the model is shown text + a content-area element outline (selectors, hrefs, per-tag counts); L1 only when L0 could not read, and never for `F-AUTH`/`F-BOT`/`F-IP` | `bin/nl-run.mjs` `readPage`/`outlineOf`, `bin/page-outline.py` (new), `bin/fetch.sh` `--html-out FILE` | outline cases (nav skipped, `javascript:`/`#` links dropped, selector hints, omission note); `--html-out` writes only on `status=ok` — a 403 page leaves no file |
+| NL-4 | a failed step is re-planned once with the failing line; a second failure is `F-PLAN` (exit 10), an endpoint failure `F-LLM` (exit 11, one retry on 429/5xx), an unreadable page `F-READ` (exit 12) | `bin/nl-run.mjs`, verdict line `%%NL%%` | stub-executor and fake-endpoint cases: bad JSON → one re-plan → ok; step failure → two calls → `F-PLAN stage=exec`; `http:500` → two calls → `F-LLM`; 403 page → zero model calls |
+
+Deliberately not built: a second daemon or service for judging (the gate is one process
+that exits), a learned cache of plans (a plan that works twice is a site skill — that is
+what `skills/` is for), and any provider-specific request field (the endpoint contract is
+the OpenAI-compatible `chat/completions`; a key is named by an environment variable, never
+stored here).

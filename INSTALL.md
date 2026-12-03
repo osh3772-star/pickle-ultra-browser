@@ -378,6 +378,35 @@ uses path 2; run `bash extensions/vault-intake/vault-form.sh` and `selftest` by 
 **Do not** point this at the user's own sheet or vault: it creates its own config folder, its own
 vault and its own sheets.
 
+### 6.7 The judgement gate (a model plans when no site skill exists)
+
+The gate ships with every install; the model route turns on only when the installer
+configures one. There is nothing to install for it — no daemon, no npm package.
+
+```bash
+# 1) nothing configured: the gate must choose the chain and call nothing
+bash bin/nl-run.sh "list the links" --url https://example.com --dry-run
+
+# 2) the three settings set: it must choose the model route
+PU_LLM_BASE_URL=<base> PU_LLM_MODEL=<model> PU_LLM_KEY_ENV=<VAR> \
+  bash bin/nl-run.sh "list the links" --url https://example.com --dry-run
+
+# 3) one live run: the answer is fields, and the last line is the verdict
+PU_LLM_BASE_URL=<base> PU_LLM_MODEL=<model> PU_LLM_KEY_ENV=<VAR> \
+  bash bin/nl-run.sh "extract the links on this page" --url <public URL> --json
+```
+
+**Pass:** (1) prints `route=chain reason=no_key`; (2) prints `route=llm reason=model`;
+(3) ends with `%%NL%% status=ok` and one JSON object whose `data` holds the rows.
+**Fail:** `F-LLM why=truncated` means the model spent the whole reply budget thinking —
+raise `PU_LLM_MAX_TOKENS` or shorten `PU_LLM_MAX_PAGE_CHARS`; `F-PLAN` means the plan was
+refused (the named reason says which rule), and is not a page failure.
+
+The settings live in `config.env` or the environment: `PU_LLM_BASE_URL`, `PU_LLM_MODEL`,
+`PU_LLM_KEY_ENV` (the NAME of the variable holding the key), and optionally
+`PU_LLM_KEY_ENV_FILE`, `PU_LLM_TIMEOUT_MS`, `PU_LLM_MAX_TOKENS`, `PU_LLM_MAX_PAGE_CHARS`.
+The key is never written into this tree, and nothing prints it.
+
 ## 7. Install completion condition
 
 You may call the installation complete only when **all** of these hold, in this order:
@@ -392,6 +421,8 @@ You may call the installation complete only when **all** of these hold, in this 
    and do not describe a sheet as working when it was never read back.
 6. `agent-vault/keys` and `agent-vault/entries` are `700`, key file `600` (6.5)
 7. `selftest-intake.sh` → `PASS=14 FAIL=0`, or a reported `SKIP reason=no-google` (6.6)
+8. the judgement gate answers its two dry runs as 6.7 says (`route=chain` without settings;
+   `route=llm` with them) — a live run is required only if the installer configured a model
 
 If any item fails and cannot be fixed, report the exact command, its exit code and its last
 line. Do not describe a partial install as complete.

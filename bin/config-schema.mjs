@@ -58,6 +58,13 @@ export const TYPED = Object.freeze({
   PU_EPHEMERAL_MIN_MB: 'int',
   PU_CHROME_ARGS: 'string',        // extra Chromium flags, quoting is the caller's
   AUTH_SKIP_HOSTS: 'string',       // comma separated host or host/path
+  PU_LLM_BASE_URL: 'string',       // judgement gate: endpoint base (no trailing /)
+  PU_LLM_MODEL: 'string',
+  PU_LLM_KEY_ENV: 'string',        // NAME of the variable that holds the key
+  PU_LLM_KEY_ENV_FILE: 'string',   // optional file to read that one variable from
+  PU_LLM_TIMEOUT_MS: 'int',
+  PU_LLM_MAX_TOKENS: 'int',
+  PU_LLM_MAX_PAGE_CHARS: 'int',
 });
 
 // Keys that begin with one of these are ours: a name in this space that the
