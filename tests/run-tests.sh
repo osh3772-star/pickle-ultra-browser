@@ -9,7 +9,7 @@
 #         snapfold resend axhash pdf portcases check portlive typelive keepalive
 #         sheetdrop doctorprobe startlock doctorprocs selname httpstatus opendiff
 #         argguard planschema suiteregistry skillschema configschema urlmask
-#         runnergate nlroute
+#         runnergate nlroute helpexit
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
@@ -21,7 +21,45 @@ TREE="$(dirname "$HERE")"
 # can be tested without a regression run.
 . "$HERE/drain.sh"
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute"
+# The Chrome processes that were already up when this run started (na9 24차,
+# ported 2026-12-04). Whatever a suite grows belongs to that suite; nothing that
+# was here first is ever ended, so a one-suite call cannot kill the user's daemon.
+BASE_CHROME_PIDS="$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')"
+PGATE_WAITS=0
+PGATE_STUCK=0
+
+# proc_gate suite (na9 24차, ported 2026-12-04): before a suite starts, any Chrome
+# process this run has grown and not ended is waited for, then named. The drain
+# stops what a finished suite left; this is the other side — the next suite must
+# not begin on top of a browser that was supposed to be gone (on this host
+# RLIMIT_NPROC=256 and one tree is ~128 threads, so it looks like a product bug
+# later). It warns, it does not abort: killing a browser this run did not grow
+# would be worse, and the per-suite stop has already tried.
+proc_gate() { # $1 = suite that is about to run
+  [ "${PU_TEST_PROCGATE:-1}" = "0" ] && return 0
+  local c mine i
+  c="$(pu_chrome_procs 2>/dev/null || echo 0)"
+  case "$c" in ''|*[!0-9]*) return 0 ;; esac
+  mine="$(pu_pid_new "$BASE_CHROME_PIDS" "$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')")"
+  [ -n "$mine" ] || return 0
+  echo "PGATE $1: chrome_procs=$c, 이 실행이 남긴 pid: $mine — 사라지기를 기다린다"
+  for i in $(seq 1 40); do   # at most ~10s
+    sleep 0.25
+    c="$(pu_chrome_procs 2>/dev/null || echo 0)"
+    mine="$(pu_pid_new "$BASE_CHROME_PIDS" "$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')")"
+    [ -z "$mine" ] && break
+  done
+  PGATE_WAITS=$((PGATE_WAITS+1))
+  if [ -n "$mine" ]; then
+    PGATE_STUCK=$((PGATE_STUCK+1))
+    echo "PGATE $1: WARN chrome_procs=$c, 아직 남은 pid: $mine — 이 스위트는 그 위에서 시작한다 (PU_TEST_PROCGATE=0 으로 끌 수 있다)"
+  else
+    echo "PGATE $1: chrome_procs=$c (깨끗해졌다)"
+  fi
+  return 0
+}
+
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -73,6 +111,10 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     # P-87/P-96/drain.sh (na9 23차, 2026-12-03): URL masking and the runner gate.
     urlmask)   out=$(bash "$HERE/test-url-mask.sh" 2>&1); rc=$? ;;
     runnergate) out=$(bash "$HERE/test-runner-gate.sh" 2>&1); rc=$? ;;
+    # (P-108/P-106/P-112, na9 25차, ported 2026-12-04): an explicit --help is a
+    # question that succeeded — every entry point answers it on stdout with exit 0
+    # and the whole header, and a misuse still exits 2.
+    helpexit)  out=$(bash "$HERE/test-help-exit.sh" 2>&1); rc=$? ;;
     # The judgement gate (2026-12-03): skill -> model plan -> chain, with a local
     # fake model and stub executor, so no key and no Chrome are involved.
     nlroute)   out=$(bash "$HERE/test-nl-route.sh" 2>&1); rc=$? ;;
@@ -112,9 +154,11 @@ FAILED=0; SUM=""
 for s in "$@"; do
   echo "RUN  $s"
   drain_before "$s"
+  proc_gate "$s"
   DRAIN_T0="$(pu_host_threads 2>/dev/null || echo 0)"; DRAIN_C0="$(pu_chrome_procs 2>/dev/null || echo 0)"
+  DRAIN_P0="$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')"
   line=$(run_suite "$s"); rc=$?
-  drain_after "$s" "$DRAIN_T0" "$DRAIN_C0"
+  drain_after "$s" "$DRAIN_T0" "$DRAIN_C0" "$DRAIN_P0"
   echo "$line"
   SUM="$SUM
 $line"
@@ -124,5 +168,5 @@ done
 echo "======================================================================"
 sum_of() { printf '%s\n' "$SUM" | grep -oE "$1=[0-9]+" | cut -d= -f2 | awk '{s+=$1} END{print s+0}'; }
 p=$(sum_of PASS); f=$(sum_of FAIL); sk=$(sum_of SKIP)
-echo "run-tests: suites=$(echo "$@" | wc -w) failed_suites=$FAILED PASS=${p:-?} FAIL=${f:-?} SKIP=${sk:-0} leaks=$DRAIN_LEAKS drain_stops=$DRAIN_STOPS pre_stops=$PRE_STOPS"
+echo "run-tests: suites=$(echo "$@" | wc -w) failed_suites=$FAILED PASS=${p:-?} FAIL=${f:-?} SKIP=${sk:-0} leaks=$DRAIN_LEAKS drain_stops=$DRAIN_STOPS kills=$DRAIN_KILLS pre_stops=$PRE_STOPS pgate_waits=$PGATE_WAITS pgate_stuck=$PGATE_STUCK"
 [ "$FAILED" -eq 0 ]

@@ -51,12 +51,26 @@ run.sh <cmd>
   keep | resume               유휴 자동 종료 끄기 / 다시 켜기 (세션·쿠키 유지)
   status | warm | stop        데몬 상태 / 미리 기동 / 종료
   doctor                      환경 점검 (Node·Chromium·공유 라이브러리·권한) — 종료코드 0이면 정상
+종료 코드: 0 정상 · 1 실행했지만 실패(판정 줄 status=fail, 또는 클라이언트가 못 돌아 판정 줄 없음) · 2 사용 오류 — 브라우저도 요청도 열지 않았다
+              batch 는 자식(batch.sh)의 코드를 그대로 넘긴다(0/1/2). 인계 코드 3/4/5 는 chain.sh 것이다 (chain.sh --help)
 %%CHAIN%% lane=L1 mode=<m> status=<ok|fail> code=<F-*> elapsed_s=<n> chars=<n> [url=..] [masked=<n>] next=<none|builtin-browser|builtin-browser-vault|ultra-vault-login>
 프로필(쿠키·세션): <tree>/.state/profile  (PICKLE_ULTRA_PROFILE로 변경)
 일회성 조회: PICKLE_ULTRA_EPHEMERAL=1 → 임시 프로필(/dev/shm 또는 /tmp), 종료 시 삭제
 USAGE
 }
-case "${1:-}" in ""|-h|--help|help) usage; exit 0 ;; esac
+case "${1:-}" in
+  ""|-h|--help|help) usage; exit 0 ;;
+  # (P-112, na9 25차 port, 2026-12-04) A dash-leading word that is not a command is
+  # refused HERE, before the state directory is made or a browser starts. It used to
+  # fall through to the inline-JS branch below and be eval'ed: measured
+  # `run.sh --nope` → daemon boot, `ReferenceError: nope is not defined`,
+  # `%%CHAIN%% mode=js status=fail code=F-NET`, rc=1. That is not what the option
+  # rules in this manual promise ("exit 2, everything common"), and it spends a
+  # browser on a typo. `-f` is the one dash word that is a command, and it keeps
+  # its own `need_arg` check below.
+  -f) ;;
+  -*) echo "run.sh: 알 수 없는 옵션 '$1' — 사용법은 run.sh --help (--nope 같은 단어는 명령이 아니다)" >&2; exit 2 ;;
+esac
 
 export CHROME_PATH="${CHROME_PATH:-$HERE/chrome-wrapper.sh}"
 if [ ! -x "$CHROME_PATH" ]; then

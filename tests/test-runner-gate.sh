@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# test-runner-gate.sh — the runner's isolation between suites (na9 23차, ported 2026-12-03)
+# test-runner-gate.sh — the runner's isolation between suites (na9 23차 ported 2026-12-03,
+# 24차 pid identity ported 2026-12-04)
 #
 #   bash tests/test-runner-gate.sh
 #
@@ -195,6 +196,177 @@ STUCK_OUT="$(
   ' _ "$HERE/drain.sh"
 )"
 has 'stop/failed-report' 'chrome_procs=11' "$STUCK_OUT"
+
+# ---- 8. a browser another state directory hides (na9 24차, ported 2026-12-04) ---
+# The 23차 rule could only count Chrome processes of THIS tree. Five suites here
+# boot their own temporary state, and `run.sh stop` cannot reach those browsers:
+# the count then reads 0 and the leak is invisible while it holds a quarter of the
+# thread budget. The identity that fixes it is the pid set: what appeared while the
+# suite ran is that suite's.
+is 'pid/new-only'          '7' "$(pu_pid_new '1 2 3' '1 2 3 7')"
+is 'pid/none'              '' "$(pu_pid_new '1 2 3' '1 2 3')"
+is 'pid/all-new'           '4 5' "$(pu_pid_new '' '4 5')"
+is 'pid/unreadable-before' '' "$(pu_pid_new 'x' '4 5')"
+is 'pid/junk-in-now'       '5' "$(pu_pid_new '4' '4 x 5')"
+is 'pid/empty-now'         '' "$(pu_pid_new '4 5' '')"
+
+# the stop ends the pids it is given — politely first, and says so on its line
+KILL_ONE="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=200 bash -c '
+    . "$1"
+    FAKE_C=2
+    pu_chrome_procs(){ echo "$FAKE_C"; }
+    drain_stop_cmd(){ FAKE_C=0; }
+    SIGS=""
+    drain_kill_cmd(){ SIG=$1; shift; SIGS="$SIGS $SIG:$*"; }
+    drain_stop leaky 0 "11 12"
+    echo "RESULT sigs=\"$SIGS\" kills=$DRAIN_KILLS"
+  ' _ "$HERE/drain.sh"
+)"
+has 'pid/stop-ends-them' 'TERM:11 12' "$KILL_ONE"
+has 'pid/stop-names-them' 'ended="11 12"' "$KILL_ONE"
+has 'pid/stop-counted' 'kills=1' "$KILL_ONE"
+lacks 'pid/stop-no-kill-when-gone' 'KILL' "$KILL_ONE"
+
+# still there after the settle budget: the polite signal was not enough
+KILL_TWO="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=150 bash -c '
+    . "$1"
+    pu_chrome_procs(){ echo 11; }
+    drain_stop_cmd(){ :; }
+    SIGS=""
+    drain_kill_cmd(){ SIGS="$SIGS $1"; }
+    drain_stop leaky 0 "11 12"
+    echo "RESULT sigs=\"$SIGS\""
+  ' _ "$HERE/drain.sh"
+)"
+has 'pid/kill-after-term' 'sigs=" TERM KILL"' "$KILL_TWO"
+has 'pid/kill-named' '(KILL)' "$KILL_TWO"
+
+# a suite whose leak the tree-scoped count cannot see is still a leak
+HIDDEN="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=150 bash -c '
+    . "$1"
+    pu_host_threads(){ echo 0; }
+    pu_chrome_procs(){ echo 0; }
+    pu_chrome_pids_any(){ echo 4242; }
+    drain_stop_cmd(){ :; }
+    SIGS=""
+    drain_kill_cmd(){ sig=$1; shift; SIGS="$SIGS $sig:$*"; }
+    drain_after suite 0 0 "1 2 3"
+    echo "RESULT leaks=$DRAIN_LEAKS stops=$DRAIN_STOPS sigs=\"$SIGS\""
+  ' _ "$HERE/drain.sh"
+)"
+has 'pid/hidden-leak-named' 'new_pids="4242"' "$HIDDEN"
+has 'pid/hidden-leak-counted' 'leaks=1 stops=1' "$HIDDEN"
+has 'pid/hidden-leak-ended' 'TERM:4242' "$HIDDEN"
+
+# a browser that was already up when the suite started is not this suite's
+NOT_MINE="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=150 bash -c '
+    . "$1"
+    pu_host_threads(){ echo 0; }
+    pu_chrome_procs(){ echo 0; }
+    pu_chrome_pids_any(){ echo 4242; }
+    drain_stop_cmd(){ :; }
+    drain_kill_cmd(){ echo "KILLED $*"; }
+    drain_after suite 0 0 "4242"
+    echo "RESULT leaks=$DRAIN_LEAKS"
+  ' _ "$HERE/drain.sh"
+)"
+lacks 'pid/pre-existing-spared' 'DRAIN' "$NOT_MINE"
+has 'pid/pre-existing-not-a-leak' 'leaks=0' "$NOT_MINE"
+
+# no pids given (an older caller) keeps the 23차 rule: nothing is guessed
+NO_P0="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=150 bash -c '
+    . "$1"
+    pu_host_threads(){ echo 0; }; pu_chrome_procs(){ echo 0; }
+    pu_chrome_pids_any(){ echo 4242; }
+    drain_after suite 0 0
+    echo "RESULT leaks=$DRAIN_LEAKS"
+  ' _ "$HERE/drain.sh"
+)"
+has 'pid/no-p0-no-guess' 'leaks=0' "$NO_P0"
+
+# before the next suite: a leak this run grew is stopped even when the tree count
+# is back to 0 (the leftover lives in another state directory)
+PRE_HIDDEN="$(
+  DRAIN_FLOOR_MS=0 DRAIN_SETTLE_MS=150 BASE_CHROME_PIDS="9" bash -c '
+    . "$1"; DRAIN_LEAKED=1
+    pu_host_threads(){ echo 0; }; pu_chrome_procs(){ echo 0; }
+    pu_chrome_pids_any(){ echo 9 4242; }
+    drain_stop_cmd(){ :; }
+    SIGS=""
+    drain_kill_cmd(){ sig=$1; shift; SIGS="$SIGS $sig:$*"; }
+    drain_before next-suite
+    echo "RESULT pre=$PRE_STOPS sigs=\"$SIGS\""
+  ' _ "$HERE/drain.sh"
+)"
+has 'pre/pid-only-fires' 'PRE  next-suite' "$PRE_HIDDEN"
+has 'pre/pid-only-ended' 'TERM:4242' "$PRE_HIDDEN"
+lacks 'pre/pid-base-spared' 'TERM:9 4242' "$PRE_HIDDEN"
+
+# ---- 9. the runner wires the pid identity and the pre-suite gate ---------------
+RT2="$TREE/tests/run-tests.sh"
+grep -q 'BASE_CHROME_PIDS=' "$RT2" && ok 'gate/base-pids' 'BASE_CHROME_PIDS' || no 'gate/base-pids' 'no baseline taken'
+grep -q 'pu_chrome_pids_any' "$RT2" && ok 'gate/probe' 'pu_chrome_pids_any' || no 'gate/probe' 'probe missing'
+grep -q 'DRAIN_P0=' "$RT2" && ok 'gate/per-suite-p0' 'pids before each suite' || no 'gate/per-suite-p0' 'not taken'
+grep -q 'drain_after "\$s" "\$DRAIN_T0" "\$DRAIN_C0" "\$DRAIN_P0"' "$RT2" && ok 'gate/pids-passed' 'pids reach drain_after' || no 'gate/pids-passed' 'not passed'
+grep -q 'proc_gate "\$s"' "$RT2" && ok 'gate/proc-gate-called' 'proc_gate in the loop' || no 'gate/proc-gate-called' 'not called'
+grep -q 'PU_TEST_PROCGATE' "$RT2" && ok 'gate/proc-gate-switch' 'PU_TEST_PROCGATE' || no 'gate/proc-gate-switch' 'no switch'
+grep -q 'kills=\$DRAIN_KILLS' "$RT2" && ok 'gate/reports-kills' 'kills=' || no 'gate/reports-kills' 'not in summary'
+grep -q 'pgate_waits=\$PGATE_WAITS' "$RT2" && ok 'gate/reports-pgate' 'pgate_waits=' || no 'gate/reports-pgate' 'not in summary'
+grep -q 'pgate_stuck=\$PGATE_STUCK' "$RT2" && ok 'gate/reports-stuck' 'pgate_stuck=' || no 'gate/reports-stuck' 'not in summary'
+# the gate must run before the suite, not after it
+pg=$(python3 - "$RT2" <<'PY'
+import sys
+src = open(sys.argv[1], encoding='utf-8').read().split('\n')
+g = r = None
+for i, line in enumerate(src):
+    if line.startswith('for s in "$@"; do'):
+        for j in range(i, len(src)):
+            if g is None and 'proc_gate "$s"' in src[j]: g = j
+            if r is None and 'run_suite "$s"' in src[j]: r = j
+        break
+print('yes' if g is not None and r is not None and g < r else f'gate={g} run={r}')
+PY
+)
+if [ "$pg" = yes ]; then ok 'gate/before-suite' 'proc_gate precedes run_suite'
+else no 'gate/before-suite' "$pg"; fi
+
+# and it is a warning, never an abort: a browser it did not grow is left alone.
+# The function lives in the runner, so its own text is taken out of the runner and
+# run here — sourcing run-tests.sh would run every suite.
+GATE_SRC="$(python3 - "$RT2" <<'PY'
+import sys
+src = open(sys.argv[1], encoding='utf-8').read().split('\n')
+out, inside = [], False
+for line in src:
+    if line.startswith('proc_gate() {'):
+        inside = True
+    elif inside and line == '}':
+        out.append(line)
+        break
+    if inside:
+        out.append(line)
+print('\n'.join(out))
+PY
+)"
+if [ -n "$GATE_SRC" ]; then ok 'gate/read-from-runner' "$(printf '%s\n' "$GATE_SRC" | wc -l | tr -d ' ') lines"; else no 'gate/read-from-runner' 'function not found'; fi
+GATE_OUT="$(
+  BASE_CHROME_PIDS="9" PROC_GATE_SRC="$GATE_SRC" bash -c '
+    . "$1"
+    pu_chrome_procs(){ echo 3; }; pu_chrome_pids_any(){ echo 9; }
+    PGATE_WAITS=0; PGATE_STUCK=0
+    eval "$PROC_GATE_SRC"
+    proc_gate suite
+    echo "RESULT waits=$PGATE_WAITS stuck=$PGATE_STUCK"
+  ' _ "$HERE/drain.sh"
+)"
+has 'gate/quiet-when-clean' 'waits=0 stuck=0' "$GATE_OUT"
+lacks 'gate/quiet-when-clean-no-line' 'PGATE' "$GATE_OUT"
+grep -q '^proc_gate() {' "$RT2" && ok 'gate/defined' 'proc_gate() {' || no 'gate/defined' 'definition missing'
 
 echo
 echo "test-runner-gate: $NP PASS / $NF FAIL"

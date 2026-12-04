@@ -50,9 +50,16 @@ pu_perm_verdict() {
 }
 
 # Run directly: `bin/vault-perms.sh 400 key` (the test drives this too).
+# (P-108, na9 25차, ported 2026-12-04) `-h|--help` is a question that succeeded:
+# this file's header — the manual for the argument (what a mode means, which values
+# each kind accepts) — goes to stdout with exit 0. Running it with no mode is still
+# a usage error on stderr with exit 2, and a bad mode is still `unknown` on stdout.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
-    ''|-h|--help) echo "usage: vault-perms.sh <octal-mode> [key|data|dir]" >&2; exit 2 ;;
+    '') echo "usage: vault-perms.sh <octal-mode> [key|data|dir]" >&2; exit 2 ;;
+    -h|--help)
+      sed -n '1,/^# shellcheck/{/^# shellcheck/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
   esac
   pu_perm_verdict "$1" "${2:-data}"
 fi

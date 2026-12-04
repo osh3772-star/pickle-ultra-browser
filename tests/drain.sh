@@ -27,7 +27,15 @@
 #   One thing decides a leak: **more Chrome processes than the suite started
 #   with**. One browser tree is ~11 processes and ~128 threads, so a process that
 #   was not there before is unmistakable; a thread count is shared with everything
-#   else this uid runs, so threads only describe the leak in the line.
+#   else this uid runs, so threads only describe the line.
+#
+# What 24차 added here (ported 2026-12-04) — the case a count could not see
+#   A suite that boots its own temporary state leaves a browser `run.sh stop`
+#   cannot reach, and the tree-scoped count above then reads 0: the leak is
+#   invisible while it holds a quarter of the thread budget. So the runner also
+#   takes the pids of **every** Chrome of this uid at the start of each suite, and
+#   what appeared during it is that suite's (`pu_pid_new`) — ended with TERM, then
+#   KILL if it is still there, and never anything that was already up.
 #
 # PU_TEST_DRAIN=0 turns both halves off; PU_TEST_PRESTOP=0 turns only the pre-suite
 # stop off.
@@ -36,14 +44,16 @@ DRAIN_TREE="${DRAIN_TREE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DRAIN_WAITS=${DRAIN_WAITS:-0}
 DRAIN_LEAKS=${DRAIN_LEAKS:-0}
 DRAIN_STOPS=${DRAIN_STOPS:-0}
+DRAIN_KILLS=${DRAIN_KILLS:-0}
 PRE_STOPS=${PRE_STOPS:-0}
 DRAIN_LEAKED=${DRAIN_LEAKED:-0}
 
 # Chrome processes of THIS tree — the ones `bin/run.sh stop` is responsible for.
 # They are recognised by `--user-data-dir=<state>/profile`, so a browser a suite
-# started in its own temporary state (which this runner cannot stop, and must not
-# kill) is not counted as this tree's leak. A host without python3 reports an empty
-# count, which the rule reads as noise rather than as a leak.
+# started in its own temporary state is not counted here — that is what
+# `pu_chrome_pids_any` + `pu_pid_new` identify instead (na9 24차, ported
+# 2026-12-04). A host without python3 reports an empty count, which the rule reads
+# as noise rather than as a leak.
 DRAIN_STATE="${PICKLE_ULTRA_STATE_DIR:-$DRAIN_TREE/.state}"
 pu_chrome_procs() {
   command -v python3 >/dev/null 2>&1 || return 0
@@ -92,6 +102,58 @@ for pid in os.listdir('/proc'):
     if 'chrome-linux64/chrome' in cmd and root in cmd:
         print(pid)
 PY
+}
+
+# Every Chrome of this uid, whatever state directory it runs on (na9 24차, ported
+# 2026-12-04). This is the identity a leak needs and a count cannot give: a suite
+# that boots its own temporary state leaves a browser `run.sh stop` cannot reach,
+# and the tree-scoped probe above then reports 0 — the leak is invisible while it
+# holds a quarter of this host's thread budget (measured 2026-12-04: five suites
+# here run on `$T/state`). A process that APPEARED while the suite ran is that
+# suite's (`pu_pid_new`), so nothing that was already up is ever touched.
+pu_chrome_pids_any() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - <<'PY' 2>/dev/null
+import os
+try:
+    me = os.getuid()
+except Exception:
+    me = -1
+for pid in os.listdir('/proc'):
+    if not pid.isdigit():
+        continue
+    try:
+        if os.stat('/proc/' + pid).st_uid != me:
+            continue
+        cmd = open('/proc/' + pid + '/cmdline', 'rb').read().decode('utf-8', 'replace').replace('\0', ' ')
+    except Exception:
+        continue
+    if 'chrome-linux64/chrome' in cmd and 'chrome-wrapper' not in cmd:
+        print(pid)
+PY
+}
+
+# pu_pid_new "before" "now" -> the pids in `now` that were not in `before`
+# (one line: space separated). A state directory cannot say which browser is the
+# one a suite left behind; a process that appeared while the suite ran can.
+pu_pid_new() {
+  local b=" ${1:-} " n="${2:-}" p out=""
+  case "$b" in *[!0-9\ ]*) return 0 ;; esac
+  for p in $n; do
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    case "$b" in *" $p "*) continue ;; esac
+    out="$out $p"
+  done
+  printf '%s' "${out# }"
+}
+
+# drain_kill_cmd SIGNAL pids... — end the pids this run's suite left behind
+# (stubbed by the test suite, so no case has to kill a real process).
+drain_kill_cmd() {
+  local sig="${1:-TERM}"; shift || true
+  [ "$#" -gt 0 ] || return 0
+  # shellcheck disable=SC2086
+  kill "-$sig" $* 2>/dev/null || true
 }
 
 # Threads this uid holds — what RLIMIT_NPROC counts. One rule already exists for
@@ -169,13 +231,21 @@ drain_stop_cmd() {
   return 0
 }
 
-# drain_stop label procs-at-the-start — stop, then stay stopped until the tree is
-# really gone: poll Chrome processes down to what the caller started with, and
-# never return before the floor (or before the settle budget is spent).
-drain_stop() { # $1 = label, $2 = chrome procs the caller considers its own start
-  local label="$1" c0="${2:-0}" c i began waited floor step
+# drain_stop label procs-at-the-start [pids-that-appeared] — stop, then stay
+# stopped until the tree is really gone: poll Chrome processes down to what the
+# caller started with, and never return before the floor (or before the settle
+# budget is spent). The pids are the ones the suite grew (`pu_pid_new`): `run.sh
+# stop` cannot reach a browser that belongs to another state directory, so they
+# are ended directly — first politely, then with KILL if they are still there,
+# and only ever the ones that were not running when the suite began.
+drain_stop() { # $1 = label, $2 = chrome procs the caller considers its own start, $3 = new pids
+  local label="$1" c0="${2:-0}" extra="${3:-}" c i began waited floor step killed=0
   floor=$(pu_drain_floor_ms); step=$(pu_drain_settle_ms)
   drain_stop_cmd
+  if [ -n "${extra// /}" ]; then
+    drain_kill_cmd TERM $extra
+    DRAIN_KILLS=$((DRAIN_KILLS + 1))
+  fi
   began=$(date +%s%N 2>/dev/null || date +%s)
   waited=0; c="$c0"
   for i in $(seq 1 60); do
@@ -186,19 +256,38 @@ drain_stop() { # $1 = label, $2 = chrome procs the caller considers its own star
     [ "$c" -le "$c0" ] && [ "$waited" -ge "$floor" ] && break
     [ "$waited" -ge "$step" ] && break
   done
-  echo "DRAIN $label: run.sh stop → chrome_procs=$c after ${waited}ms (floor ${floor}ms)"
+  # Still above the start count after the settle budget: the polite signal was not
+  # enough. KILL the ones this run grew (never anything that was already up).
+  if [ -n "${extra// /}" ] && [ "$c" -gt "$c0" ]; then
+    drain_kill_cmd KILL $extra
+    for i in $(seq 1 20); do
+      sleep 0.15
+      c="$(pu_chrome_procs 2>/dev/null || echo 1)"
+      case "$c" in ''|*[!0-9]*) c=1 ;; esac
+      [ "$c" -le "$c0" ] && break
+    done
+    killed=1
+  fi
+  echo "DRAIN $label: run.sh stop → chrome_procs=$c after ${waited}ms (floor ${floor}ms)$([ -n "${extra// /}" ] && echo " ended=\"$extra\"$([ "$killed" = 1 ] && echo ' (KILL)')")"
+  [ "$c" -gt "$c0" ] && echo "DRAIN $label: WARN chrome_procs=$c still above $c0 — 다음 스위트가 이 트리 위에서 시작한다"
   return 0
 }
 
-# drain_after suite threads-before procs-before — did THAT suite let go?
+# drain_after suite threads-before procs-before [pids-before] — did THAT suite let go?
 drain_after() {
   [ "${PU_TEST_DRAIN:-1}" = "0" ] && return 0
-  local name="$1" t0="${2:-0}" c0="${3:-0}" t c extra i waited begin kind
+  local name="$1" t0="${2:-0}" c0="${3:-0}" p0="${4:-}" have_p0="${4+1}" t c extra i waited begin kind mine
   t="$(pu_host_threads 2>/dev/null || echo 0)"
   c="$(pu_chrome_procs 2>/dev/null || echo 0)"
+  # The processes this suite grew, whatever state directory they belong to. Only
+  # when the caller passed a starting set: an older 3-argument caller gets the
+  # 23차 rule (nothing is guessed), while an EMPTY set (`p0=""`) is a real
+  # observation — nothing was running — and every pid now is new.
+  mine=""
+  [ -n "$have_p0" ] && mine="$(pu_pid_new "$p0" "$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')")"
   extra=$(pu_drain_extra "$t0" "$t")
   kind="$(pu_drain_kind "$t0" "$c0" "$t" "$c")"
-  [ "$kind" = "noise" ] && return 0
+  [ "$kind" = "noise" ] && [ -z "$mine" ] && return 0
   # Give it a moment to close by itself before stopping it — a suite whose browser
   # is still shutting down is not the same as one that forgot to. Measured here
   # (2026-12-03): `guard` and `selftest` never close theirs (the tree was still
@@ -209,17 +298,19 @@ drain_after() {
     sleep 0.25
     t="$(pu_host_threads 2>/dev/null || echo 0)"
     c="$(pu_chrome_procs 2>/dev/null || echo 0)"
+    mine=""
+    [ -n "$have_p0" ] && mine="$(pu_pid_new "$p0" "$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')")"
     kind="$(pu_drain_kind "$t0" "$c0" "$t" "$c")"
-    [ "$kind" = "noise" ] && break
+    [ "$kind" = "noise" ] && [ -z "$mine" ] && break
   done
   waited=$(( ( $(date +%s%N 2>/dev/null || date +%s) - begin ) / 1000000 ))
   extra=$(pu_drain_extra "$t0" "$t")
   DRAIN_WAITS=$((DRAIN_WAITS+1))
-  if [ "$kind" = "leak" ]; then
+  if [ "$kind" = "leak" ] || [ -n "$mine" ]; then
     DRAIN_LEAKS=$((DRAIN_LEAKS+1))
     DRAIN_LEAKED=1
-    echo "DRAIN $name: chrome_threads_left=$extra chrome_procs_left=$c after ${waited}ms — 그 스위트의 브라우저가 살아남았다; 지금 멈춘다 (남겨 두면 다음 스위트가 pthread_create EAGAIN 으로 흔들린다)"
-    drain_stop "$name" "$c0"
+    echo "DRAIN $name: chrome_threads_left=$extra chrome_procs_left=$c new_pids=\"${mine:-none}\" after ${waited}ms — 그 스위트의 브라우저가 살아남았다; 지금 멈춘다 (남겨 두면 다음 스위트가 pthread_create EAGAIN 으로 흔들린다)"
+    drain_stop "$name" "$c0" "$mine"
     DRAIN_STOPS=$((DRAIN_STOPS+1))
   else
     echo "DRAIN $name: chrome_threads_left=$extra chrome_procs_left=$c (${waited}ms)"
@@ -234,12 +325,18 @@ drain_after() {
 drain_before() {
   [ "${PU_TEST_DRAIN:-1}" = "0" ] && return 0
   [ "${PU_TEST_PRESTOP:-1}" = "0" ] && return 0
-  local name="$1" c t
+  local name="$1" c t mine stop=0 have_base="${BASE_CHROME_PIDS+1}"
   c="$(pu_chrome_procs 2>/dev/null || echo 0)"
-  pu_drain_wants_prestop "$DRAIN_LEAKED" "$c" || return 0
+  mine=""
+  [ -n "$have_base" ] && mine="$(pu_pid_new "${BASE_CHROME_PIDS:-}" "$(pu_chrome_pids_any 2>/dev/null | tr '\n' ' ')")"
+  pu_drain_wants_prestop "$DRAIN_LEAKED" "$c" && stop=1
+  # A browser this run grew is exactly what the stop must answer, even when the
+  # tree-scoped count is back to 0 (a suite that ran on its own temporary state).
+  [ "${DRAIN_LEAKED:-0}" = 1 ] && [ -n "$mine" ] && stop=1
+  [ "$stop" = 1 ] || return 0
   t="$(pu_host_threads 2>/dev/null || echo 0)"
-  echo "PRE  $name: chrome_procs=$c host_threads=$t between suites — 멈추고 기다린 뒤 시작한다"
-  drain_stop "$name" 0
+  echo "PRE  $name: chrome_procs=$c new_pids=\"${mine:-none}\" host_threads=$t between suites — 멈추고 기다린 뒤 시작한다"
+  drain_stop "$name" 0 "$mine"
   PRE_STOPS=$((PRE_STOPS+1))
   return 0
 }

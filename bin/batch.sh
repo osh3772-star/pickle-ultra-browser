@@ -20,6 +20,17 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/pu-config.sh"
+# (P-108, na9 25차, ported 2026-12-04) `--help` used to be read as the steps-file
+# name and answered "steps file not found" (exit 1) — a failure sentence to a
+# caller who asked a correct question. An explicit help request is this file's own
+# header, on stdout, exit 0; the header is cut at `set -uo pipefail`, not at a
+# fixed line, so it cannot go stale as the header grows (P-106). Every other
+# argument still goes through the contract below unchanged.
+case "${1:-}" in
+  -h|--help|help)
+    sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0 ;;
+esac
 # P-74 (na9 20차, 2026-12-02): the steps file is a required positional — a missing
 # one is an argument error (2) with one sentence, not the shell's `line: 1:
 # usage: …` and exit 1 (which this tree's page failures use).

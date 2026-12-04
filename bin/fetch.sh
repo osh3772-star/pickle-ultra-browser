@@ -16,6 +16,16 @@
 # 감지에서 빠지는 오판이 있었다.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# (P-108, na9 25차, ported 2026-12-04) `--help` reached the URL checks below and
+# was answered "알 수 없는 옵션 --help" — the guard that exists to stop a scraped
+# value from becoming an option. A help request is not that: this file's header,
+# on stdout, exit 0; cut at `set -uo pipefail` so it stays the whole header. Every
+# other dash-leading value is still refused exactly as before.
+case "${1:-}" in
+  -h|--help|help)
+    sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0 ;;
+esac
 # P-74 (na9 20차): a missing URL is an argument error (2), said in this lane's
 # own words. It used to be the shell's `line 14: 1: usage: fetch.sh <url>` + exit
 # 1, the code a page failure uses.

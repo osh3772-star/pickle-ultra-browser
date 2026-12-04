@@ -20,6 +20,12 @@ case "${1:-}" in
   --rebuild-dist) REBUILD_DIST=1 ;;
   --smoke-rebuild-dist|--rebuild-dist-smoke) SMOKE=1; REBUILD_DIST=1 ;;
   ""|--check) ;;
+  # (P-108, na9 25차, ported 2026-12-04) an explicit help request is a question that
+  # succeeded: this file's header (what each flag does, what the exit codes mean) on
+  # stdout, exit 0 — not the usage error below.
+  -h|--help|help)
+    sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0 ;;
   *) echo "usage: doctor.sh [--smoke] [--rebuild-dist]  (both together allowed)" >&2; exit 2 ;;
 esac
 for __a in "${@:2}"; do

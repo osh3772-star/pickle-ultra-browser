@@ -29,6 +29,19 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Public tree and the older ub-* tree differ only in this file's name.
 if [ -f "$HERE/pu-config.sh" ]; then . "$HERE/pu-config.sh"; else . "$HERE/ub-config.sh"; fi
 
+# (P-108, na9 25차, ported 2026-12-04) `--help` fell into the argument contract
+# below and was answered "인자가 모자란다" with exit 2 — a wrong sentence to a
+# caller who asked a correct question. The help text is this file's own header
+# (the lane order, what each next= means, the exit codes), cut at
+# `set -uo pipefail` so it cannot drift from the header, printed on stdout with
+# exit 0. Anything that is not a help request still goes through the contract
+# unchanged.
+case "${1:-}" in
+  -h|--help|help)
+    sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0 ;;
+esac
+
 # ---------------------------------------------------------------- 인자 계약
 # The chain takes <mode> <url> and NOTHING else (P-69/P-71 port, na9 19차
 # 2026-12-02). Before this guard `chain.sh read <url> --lean` read the page with

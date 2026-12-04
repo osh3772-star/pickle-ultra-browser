@@ -586,6 +586,31 @@ Install configuration (sheet id, agent name) lives in
   `drain_stops=`, `pre_stops=`. `PU_TEST_DRAIN=0` / `PU_TEST_PRESTOP=0` turn it off.
   `tests/test-runner-gate.sh` (`runnergate`, 46 assertions) locks the policy against
   the measured numbers and executes both ends with the probes stubbed.
+- **A leak in another state directory is still a leak (na9 24차, ported
+  2026-12-04).** The count above only sees Chrome processes of *this* tree, and five
+  suites here start a browser in their own temporary state, which `run.sh stop`
+  cannot reach: the count read 0 while ~128 threads stayed taken. The runner now also
+  takes the pid set of every Chrome of this uid before each suite, and what appeared
+  during it is that suite's — ended with TERM, then KILL after the settle budget, and
+  never a process that was already up (`BASE_CHROME_PIDS`). Before a suite starts,
+  `proc_gate` waits (≤10 s) for pids this run grew and names any that are still
+  there; it warns, it never aborts, and `PU_TEST_PROCGATE=0` turns it off. The
+  summary carries `kills=`, `pgate_waits=`, `pgate_stuck=`. `runnergate` is 81
+  assertions now (pid identity, TERM→KILL, a leak only the pid set can see, a
+  pre-existing browser spared).
+- **`--help` is a question that succeeded (na9 25차 P-108/P-106, ported
+  2026-12-04).** Measured before the port: `batch.sh --help` answered "steps file not
+  found" (exit 1), `chain.sh --help` "인자가 모자란다" (2), `fetch.sh --help` "알 수
+  없는 옵션" (2), `vault-perms.sh`/`doctor.sh --help` usage on stderr (2), and
+  `idle-stop.sh --help` **started the watchdog**. Every entry point now prints its own
+  header on stdout and exits 0, cut at `set -uo pipefail` rather than at a fixed line
+  number (`selftest.sh` printed `2,25p` — into the code, and short of its last header
+  lines); the argument contract is unchanged. `run.sh --help` also states the exit
+  codes for the first time (0 ok / 1 ran and failed / 2 usage, browser untouched /
+  `batch` passes its child's 0/1/2 / 3/4/5 belong to `chain.sh`), and a dash-leading
+  word that is not `-f` is refused with exit 2 before anything starts — it used to be
+  eval'ed as inline JS (`run.sh --nope` booted the daemon, rc=1). `helpexit` (55
+  assertions) locks it, including the header compared byte-for-byte with the file.
 
 - **An argument a command does not take is refused, not dropped (na9 19차
   P-69/P-71/P-72, ported 2026-12-02).** Before this port `run.sh read <url>

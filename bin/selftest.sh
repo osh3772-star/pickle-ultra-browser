@@ -29,7 +29,10 @@ for a in "$@"; do
   case "$a" in
     --l0-only) L0_ONLY=1 ;;
     --require-chrome) REQUIRE_CHROME=1 ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    # (P-108, na9 25차, ported 2026-12-04) the range used to be `2,25`, which both
+    # stopped before the last header lines and walked into the code below once the
+    # header grew past 25 lines. It now ends where the header does.
+    -h|--help) sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "selftest: unknown option: $a (try --help)" >&2; exit 2 ;;
   esac
 done
