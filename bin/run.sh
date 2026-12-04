@@ -58,8 +58,89 @@ run.sh <cmd>
 일회성 조회: PICKLE_ULTRA_EPHEMERAL=1 → 임시 프로필(/dev/shm 또는 /tmp), 종료 시 삭제
 USAGE
 }
+# ---------------------------------------------------------------- help, by command (P-110/P-113, na9 25차, ported 2026-12-04)
+# `run.sh --help` alone is the whole manual above, unchanged. A word after it answers
+# about that one command instead of printing 41 lines: an agent checking a flag should
+# not pay for the other seventeen commands, and `--help commands` is the cheapest
+# way to check that a word is a command here before writing it into a plan.
+#
+# One rule reads the manual for all three answers (matching, printing, the list), so
+# they cannot drift:
+#   * a usage line is one that starts with exactly two spaces; a continuation starts
+#     with more (it belongs to the line above it); column 0 is the title, the option
+#     rules and the %%CHAIN%% sample, which belong to no command;
+#   * the names of a line are its leading words, up to the first word that is an
+#     argument (`<…`, `[…`), or an ellipsis, or an option (`--…`). A name may carry a
+#     second one with `|` (`open|read`), which this manual writes both ways
+#     (`keep | resume`), so `|` separates names wherever it appears.
+pu_help_head() { # a usage line (without its two-space indent) → its command column
+  # The column ends at the first run of two or more spaces: this manual puts the
+  # description on the same line (`keep | resume               유휴 자동 종료 …`), so
+  # without the cut the description's words would read as command names.
+  printf '%s\n' "${1%%  *}"
+}
+pu_help_names_of() { # a usage line's column → the names it introduces, one per line
+  local t
+  for t in $(pu_help_head "$1"); do
+    case "$t" in '<'*|'['*|'--'*|'...'|'…') return 0 ;; esac
+    case "$t" in '|') continue ;; esac
+    printf '%s\n' "$t" | tr '|' '\n'
+  done
+}
+pu_help_names() { # every command the manual has a line for, in manual order, once each
+  local line n seen=" "
+  while IFS= read -r line; do
+    case "$line" in
+      '  '*) case "$line" in '   '*) continue ;; esac ;;
+      *) continue ;;
+    esac
+    while IFS= read -r n; do
+      case "$seen" in *" $n "*) continue ;; esac
+      seen="$seen$n "
+      printf '%s\n' "$n"
+    done <<< "$(pu_help_names_of "${line#  }")"
+  done <<< "$(usage)"
+}
+pu_help_section() { # $1 = a command name → the manual's lines for it (all of them); rc 1 when it has none
+  local want="$1" line n printing=0 hit=0
+  while IFS= read -r line; do
+    case "$line" in
+      '  '*) case "$line" in
+               '   '*) [ $printing -eq 1 ] && printf '%s\n' "$line"; continue ;;
+             esac
+             printing=0
+             for n in $(pu_help_names_of "${line#  }"); do
+               if [ "$n" = "$want" ]; then printing=1; hit=$((hit + 1)); fi
+             done
+             [ $printing -eq 1 ] && printf '%s\n' "$line" ;;
+      *) printing=0 ;;
+    esac
+  done <<< "$(usage)"
+  [ $hit -gt 0 ]
+}
+pu_help() { # $1 = the word after --help; prints the answer, returns its rc (0 or 2)
+  case "$1" in
+    commands) pu_help_names; return 0 ;;
+  esac
+  pu_help_section "$1" && return 0
+  # An unknown word is refused like an unknown option: the caller asked about
+  # something this tree does not have, and the useful answer is the list.
+  printf 'run.sh: --help: 그런 명령이 없다: %s\n' "$1" >&2
+  printf '  명령 목록: %s\n' "$(pu_help_names | tr '\n' ' ')" >&2
+  printf '  전체 설명: run.sh --help\n' >&2
+  return 2
+}
 case "${1:-}" in
-  ""|-h|--help|help) usage; exit 0 ;;
+  "") usage; exit 0 ;;
+  -h|--help|help)
+    if [ $# -le 1 ]; then usage; exit 0; fi
+    if [ $# -gt 2 ]; then
+      printf 'run.sh: --help 는 한 낱말만 받는다 (받은 것: %s)\n' "$*" >&2
+      printf '  예: run.sh --help open   ·   명령 목록: run.sh --help commands\n' >&2
+      exit 2
+    fi
+    pu_help "${2:-}"
+    exit $? ;;
   # (P-112, na9 25차 port, 2026-12-04) A dash-leading word that is not a command is
   # refused HERE, before the state directory is made or a browser starts. It used to
   # fall through to the inline-JS branch below and be eval'ed: measured

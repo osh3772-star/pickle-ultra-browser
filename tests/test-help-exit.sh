@@ -171,7 +171,62 @@ case "$(HDR "$TREE/bin/chain.sh")" in
   *) no 'chain/header-codes' 'no exit codes in chain.sh header' ;;
 esac
 
-# ---- 6. registered in the runner ----------------------------------------------
+# ---- 5b. a word after --help answers about that command (P-110/P-113) ---------
+run bash bin/run.sh --help commands
+is 'routes/list-rc' 0 "$RC"
+NAMES="$(printf '%s\n' "$OUT")"
+NLN="$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+if [ "$NLN" -ge 10 ]; then ok 'routes/list-length' "$NLN commands"; else no 'routes/list-length' "$NLN lines"; fi
+for want in open read click type check scroll shot pdf extract batch doctor; do
+  case "$(printf '%s\n' "$NAMES" | tr '\n' ' ')" in
+    *" $want "*|*" $want "*|"$want "*) ok "routes/list-has-$want" 'named' ;;
+    *) no "routes/list-has-$want" "missing from --help commands" ;;
+  esac
+done
+# the list and the sections come from ONE rule: every name it prints has a section
+MISS=""
+while IFS= read -r n; do
+  [ -n "$n" ] || continue
+  run bash bin/run.sh --help "$n"
+  [ "$RC" = 0 ] && [ -n "$OUT" ] || MISS="$MISS $n"
+done <<< "$NAMES"
+if [ -z "$MISS" ]; then ok 'routes/every-name-resolves' 'each printed name answers its own section'
+else no 'routes/every-name-resolves' "no section for:$MISS"; fi
+
+run bash bin/run.sh --help open
+is 'routes/open-rc' 0 "$RC"
+case "$OUT" in
+  *'--diff'*) ok 'routes/open-has-its-flags' 'the open-only flags are in it' ;;
+  *) no 'routes/open-has-its-flags' 'flags missing' ;;
+esac
+case "$OUT" in
+  *'batch <steps.txt>'*) no 'routes/open-is-one-command' 'other commands leaked in' ;;
+  *) ok 'routes/open-is-one-command' 'one command only' ;;
+esac
+run bash bin/run.sh --help batch
+is 'routes/batch-one-line' 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+run bash bin/run.sh --help 'status'
+case "$OUT" in
+  *'status | warm | stop'*) ok 'routes/status-section' 'the combined line is one section' ;;
+  *) no 'routes/status-section' "$(printf '%s' "$OUT" | head -1)" ;;
+esac
+run bash bin/run.sh --help -f
+is 'routes/dash-f' 0 "$RC"
+run bash bin/run.sh --help nosuch
+is 'routes/unknown-rc' 2 "$RC"
+is 'routes/unknown-quiet-stdout' '' "$OUT"
+case "$ERR" in
+  *'그런 명령이 없다'*'nosuch'*) ok 'routes/unknown-named' 'the word is named' ;;
+  *) no 'routes/unknown-named' "$(printf '%s' "$ERR" | head -1)" ;;
+esac
+case "$ERR" in
+  *'명령 목록'*) ok 'routes/unknown-lists' 'and the list follows' ;;
+  *) no 'routes/unknown-lists' 'no list' ;;
+esac
+run bash bin/run.sh --help open read
+is 'routes/two-words' 2 "$RC"
+
+
 RT="$TREE/tests/run-tests.sh"
 if bash -n "$RT" 2>/dev/null; then ok 'runner/parses' 'bash -n'; else no 'runner/parses' 'syntax error'; fi
 grep -q 'helpexit' "$RT" && ok 'runner/registered' 'helpexit' || no 'runner/registered' 'not in ALL'

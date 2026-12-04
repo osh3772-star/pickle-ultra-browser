@@ -609,8 +609,18 @@ Install configuration (sheet id, agent name) lives in
   codes for the first time (0 ok / 1 ran and failed / 2 usage, browser untouched /
   `batch` passes its child's 0/1/2 / 3/4/5 belong to `chain.sh`), and a dash-leading
   word that is not `-f` is refused with exit 2 before anything starts — it used to be
-  eval'ed as inline JS (`run.sh --nope` booted the daemon, rc=1). `helpexit` (55
+  eval'ed as inline JS (`run.sh --nope` booted the daemon, rc=1). `helpexit` (80
   assertions) locks it, including the header compared byte-for-byte with the file.
+- **`run.sh --help <cmd>` answers about that command (na9 25차 P-110/P-113, ported
+  2026-12-04).** Before, a word after `--help` was ignored and the whole 41-line
+  manual came back. Now `--help open` prints `open`'s lines (a usage line starts with
+  exactly two spaces, its continuations with more, and the name column ends at the
+  first run of two spaces — this manual puts the description on the same line),
+  `--help commands` prints the 18 names one per line, and a word that is not a
+  command is refused (exit 2, the list on stderr) rather than answered with
+  everything. The list, the match and the print come from one rule, so a name that
+  is listed always has a section — `helpexit` asserts exactly that, and that `--help
+  open` carries `--diff` while no other command's line leaks in.
 
 - **An argument a command does not take is refused, not dropped (na9 19차
   P-69/P-71/P-72, ported 2026-12-02).** Before this port `run.sh read <url>
