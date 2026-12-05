@@ -15,11 +15,13 @@
 #
 # What is asserted:
 #   1. the three files parse;
-#   2. ALL parses, no name appears twice, and the runner's own "Suites:" comment
-#      names exactly those suites (the comment is the half a reader sees);
+#   2. ALL parses and no name appears twice;
 #   3. every `case` label is in ALL and every ALL name has a case label;
 #   4. every script a case block runs exists;
-#   5. this suite is itself in ALL (otherwise it never runs);
+#   5. `run-tests.sh --list` prints exactly ALL, in the same order, and the runner's
+#      header does not keep a second list of its own — it named 20 of 122 suites on
+#      na9's tree (68차, 2026-12-06), and a reader of the file trusted it;
+#   5b. this suite is itself in ALL (otherwise it never runs);
 #   6. every tests/test-*.sh is dispatched — directly by the runner, or by a
 #      suite the runner dispatches (one level: `portcases` runs
 #      test-doctor-perms.sh), or listed in KNOWN_UNREGISTERED with its reason.
@@ -99,10 +101,17 @@ else
 fi
 [ -z "$A_DUP" ] && ok all-unique 'no name appears twice in ALL' || no all-unique "duplicate(s): $A_DUP"
 
-# the "Suites:" comment is what a reader trusts; compare it as a set
-HDR_DIFF=$(python3 -c 'import sys;a=set(sys.argv[1].split());b=set(sys.argv[2].split());print(" ".join(sorted(a^b)))' "$A_ALL" "$A_HDR")
-[ -z "$HDR_DIFF" ] && ok header-matches "the Suites: comment names the same $(echo $A_ALL | wc -w) suites" \
-  || no header-matches "comment vs ALL: $HDR_DIFF"
+# ---- 5b. the header keeps no second list (68차, 2026-12-06) ------------------
+# The runner's header used to carry its own `# Suites: …` block. It had to be
+# edited for every new suite, and na9's counterpart had drifted to 20 names while
+# ALL held 122: a reader of the file was told a list the runner does not run. The
+# header now points at `--list`, and the pointer is checked, so the sentence cannot
+# go stale silently.
+HANDLIST=$(grep -nE '^#[[:space:]]*Suites:[[:space:]]*[a-z]' "$HERE/run-tests.sh" || true)
+[ -z "$HANDLIST" ] && ok 'header/no-hand-list' 'one list: ALL (and --list)' \
+  || no 'header/no-hand-list' "a second list in the header: $HANDLIST"
+grep -qF -- '--list' "$HERE/run-tests.sh" && ok 'header/points-at-list' 'the header names --list' \
+  || no 'header/points-at-list' 'the header does not say where the list is'
 
 setdiff() { python3 -c 'import sys;a=set(sys.argv[1].split());b=set(sys.argv[2].split());print(" ".join(sorted(b-a)))' "$1" "$2"; }
 ONLY_LAB=$(setdiff "$A_ALL" "$A_LAB")

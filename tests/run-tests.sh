@@ -3,13 +3,13 @@
 #
 #   bash tests/run-tests.sh                 # all suites
 #   bash tests/run-tests.sh detect chain    # named suites only
+#   bash tests/run-tests.sh --list          # the suite names, one per line
+#   bash tests/run-tests.sh --json [names]  # the last line is one JSON object
 #
-# Suites: detect routecache chain bootstrap guard leak features selftest
-#         doctor intake intake-file detectfail vaultlogin planguard startup
-#         snapfold resend axhash pdf portcases check portlive typelive keepalive
-#         sheetdrop doctorprobe startlock doctorprocs selname httpstatus opendiff
-#         argguard planschema suiteregistry skillschema configschema urlmask
-#         runnergate nlroute helpexit diststamp
+# The suite list is `ALL` below and nowhere else: `--list` prints it and the
+# `suiteregistry` suite locks the two together. A hand-written copy of the list
+# used to sit here too — it had to be edited for every new suite, and na9's
+# counterpart had drifted to 20 names of 122 before it was removed (68차, 2026-12-06).
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
@@ -59,11 +59,20 @@ proc_gate() { # $1 = suite that is about to run
   return 0
 }
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit diststamp"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit diststamp runnerjson"
+# `--list` (68차, 2026-12-06): the one place the names are kept, printed the way a
+# caller wants them — one per line, in run order. `--json` (first argument, na9
+# 65차 P-139) prints the same numbers as one object on the last line.
+JSON=0
+case "${1:-}" in
+  --list|-l) printf '%s\n' $ALL; exit 0 ;;
+  --json) JSON=1; shift ;;
+esac
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
-run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
-  local name="$1" out rc pf
+run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc= ms="
+  local name="$1" out rc pf t0 t1 ms why skipped=0 ans=1
+  t0=$(date +%s%N 2>/dev/null || date +%s)
   # Browser-heavy suites each boot their own daemon; stop the previous one so
   # the thread budget of a small container starts clean (a leftover daemon plus
   # a fresh one can exhaust ulimit -u and look like a product failure).
@@ -118,10 +127,19 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     # (P-131/P-133/P-135, na9 28차, ported 2026-12-05): a bundle is fresh when every
     # file it was BUILT from is unchanged — dist/.sources.tsv, not one mtime.
     diststamp) out=$(bash "$HERE/test-dist-stamp.sh" 2>&1); rc=$? ;;
+    # (na9 65차 P-139 / 64차 P-137 / 68차 P-146, ported 2026-12-06): the runner's
+    # per-suite numbers — `--list`, the summary counters and the `--json` line —
+    # over stubs of every shape a suite prints. No node, no Chrome.
+    runnerjson) out=$(bash "$HERE/test-runner-json.sh" 2>&1); rc=$? ;;
     # The judgement gate (2026-12-03): skill -> model plan -> chain, with a local
     # fake model and stub executor, so no key and no Chrome are involved.
     nlroute)   out=$(bash "$HERE/test-nl-route.sh" 2>&1); rc=$? ;;
-    *) echo "unknown suite: $name" >&2; return 2 ;;
+    # A name the runner does not know is still one the caller asked for (na9 65차
+    # P-139's rule, ported 2026-12-06): it goes through the same answer path as
+    # every suite, so it gets a SUITE line and a reason instead of a message on
+    # stderr and a row that cannot be read. Before this the branch returned early:
+    # no SUITE line at all, and the run's totals silently lost the name.
+    *) out="unknown suite: $name"; rc=2 ;;
   esac
   # unittest prints "Ran 26 tests ... OK"; the bash suites print "name: PASS=n FAIL=n [SKIP=n]".
   # Take only a LINE that ENDS in the count, and demand the suite name: a suite that
@@ -147,13 +165,47 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
       pf="PASS=? FAIL=?"
     fi
   fi
+  # A suite that exits 2 and says SKIP did not fail: it could not run on this
+  # host (the vault-intake suite without a Google connection is the usual case).
+  # Counting that as `failed_suites=1` made a clean host look broken. Its own SKIP
+  # lines are the count, and the row is marked `skipped` (na9 64차 P-137's rule).
+  if [ "$rc" -eq 2 ] && printf '%s\n' "$out" | grep -q '^SKIP'; then
+    skipped=1
+    rc=0
+    pf="PASS=0 FAIL=0 SKIP=$(printf '%s\n' "$out" | grep -c '^SKIP')"
+  fi
+  # A suite that leaves no `PASS=n FAIL=n` answer still owes the reader its last
+  # sentence (na9 64차 P-137's rule, ported 2026-12-06). It was written on stderr
+  # ("test-handoff: node not found") and the runner printed only the FAIL/SKIP
+  # lines, so the run showed `PASS=? FAIL=?` with no reason and the reason survived
+  # only in $TMPDIR/suite-<name>.log.
+  [ "$pf" = "PASS=? FAIL=?" ] && ans=0
+  if [ "$ans" = 0 ] && [ "$skipped" = 0 ]; then
+    why="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | grep -vE '^(FAIL|SKIP)' | tail -1 | cut -c1-160)"
+    [ -n "$why" ] || why="(no output)"
+  fi
+  t1=$(date +%s%N 2>/dev/null || date +%s)
+  ms=$(( (${t1:-0} - ${t0:-0}) / 1000000 ))
+  case "$ms" in ''|*[!0-9-]*) ms=0 ;; esac
+  [ "$ms" -lt 0 ] && ms=0
   printf '%s\n' "$out" > "${TMPDIR:-/tmp}/suite-$name.log" 2>/dev/null || true
-  echo "SUITE $name $pf rc=$rc"
+  echo "SUITE $name $pf rc=$rc ms=$ms$([ "$skipped" = 1 ] && echo ' (skipped: not runnable on this host)')"
+  [ "$ans" = 0 ] && [ "$skipped" = 0 ] && printf '       ?  %s\n' "$why"
   printf '%s\n' "$out" | grep -E '^(FAIL|SKIP)' | sed 's/^/       /'
   return $rc
 }
 
-FAILED=0; SUM=""
+FAILED=0; ROWS=""; UNPARSED=0; SKIPPED_S=0
+# The totals and the JSON rows are taken from the one line this runner wrote about
+# each suite — `SUITE <name> …` — and never from the block it printed around that
+# line (na9 65차 P-139, ported 2026-12-06). A suite that fails echoes its own
+# evidence as `FAIL …` lines, and those quote numbers: measured on this tree with
+# two stubs, `resend: PASS=3 FAIL=0` and a failing `snapfold` printing
+# `FAIL totals run-tests: suites=2 PASS=99 FAIL=7` above its own `PASS=1 FAIL=1`,
+# the old sum over the transcript said `PASS=103 FAIL=8` for a true 4/1.
+TP=0; TF=0; TK=0; TMS=0
+# A token that is not a number is the runner's own `?`: it contributes nothing.
+num() { case "${1:-}" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 for s in "$@"; do
   echo "RUN  $s"
   drain_before "$s"
@@ -163,13 +215,33 @@ for s in "$@"; do
   line=$(run_suite "$s"); rc=$?
   drain_after "$s" "$DRAIN_T0" "$DRAIN_C0" "$DRAIN_P0"
   echo "$line"
-  SUM="$SUM
-$line"
+  sline="$(printf '%s\n' "$line" | grep -m1 '^SUITE ' || true)"
+  __p=$(printf '%s\n' "$sline" | grep -oE 'PASS=[0-9?]+' | head -1 | cut -d= -f2)
+  __f=$(printf '%s\n' "$sline" | grep -oE 'FAIL=[0-9?]+' | head -1 | cut -d= -f2)
+  __k=$(printf '%s\n' "$sline" | grep -oE 'SKIP=[0-9]+' | head -1 | cut -d= -f2)
+  __m=$(printf '%s\n' "$sline" | grep -oE 'ms=[0-9]+' | head -1 | cut -d= -f2)
+  # Did this suite answer at all, and did it say it could not run? Both are read
+  # from the SUITE line, so the JSON rows and the summary cannot disagree with
+  # what the reader was shown.
+  __a=true; case "$sline" in *'PASS=? FAIL=?'*) __a=false; UNPARSED=$((UNPARSED+1)) ;; esac
+  __sk=false; case "$sline" in *'(skipped: not runnable on this host)'*) __sk=true; SKIPPED_S=$((SKIPPED_S+1)) ;; esac
+  __pn=$(num "$__p"); __fn=$(num "$__f"); __kn=$(num "${__k:-0}"); __mn=$(num "${__m:-0}")
+  TP=$((TP+__pn)); TF=$((TF+__fn)); TK=$((TK+__kn)); TMS=$((TMS+__mn))
+  ROWS="$ROWS${ROWS:+,}{\"suite\":\"$s\",\"pass\":$__pn,\"fail\":$__fn,\"skip\":$__kn,\"rc\":$rc,\"ms\":$__mn,\"answered\":$__a,\"skipped\":$__sk}"
   [ $rc -ne 0 ] && FAILED=$((FAILED+1))
 done
 
 echo "======================================================================"
-sum_of() { printf '%s\n' "$SUM" | grep -oE "$1=[0-9]+" | cut -d= -f2 | awk '{s+=$1} END{print s+0}'; }
-p=$(sum_of PASS); f=$(sum_of FAIL); sk=$(sum_of SKIP)
-echo "run-tests: suites=$(echo "$@" | wc -w) failed_suites=$FAILED PASS=${p:-?} FAIL=${f:-?} SKIP=${sk:-0} leaks=$DRAIN_LEAKS drain_stops=$DRAIN_STOPS kills=$DRAIN_KILLS pre_stops=$PRE_STOPS pgate_waits=$PGATE_WAITS pgate_stuck=$PGATE_STUCK"
+p=$TP; f=$TF; sk=$TK; tms=$TMS
+SUBN="$(echo "$@" | wc -w)"; ALLN="$(echo $ALL | wc -w)"
+SUBSET=false; [ "$SUBN" -lt "$ALLN" ] && SUBSET=true
+echo "run-tests: suites=$SUBN$([ "$SUBSET" = true ] && echo " (subset of $ALLN)") failed_suites=$FAILED skipped_suites=$SKIPPED_S unparsed=$UNPARSED PASS=$p FAIL=$f SKIP=$sk leaks=$DRAIN_LEAKS drain_stops=$DRAIN_STOPS kills=$DRAIN_KILLS pre_stops=$PRE_STOPS pgate_waits=$PGATE_WAITS pgate_stuck=$PGATE_STUCK"
+# `--json` (na9 65차 P-139, ported 2026-12-06): the same numbers as one line a
+# pipeline can read. Every value is the row's own; `total.ms` is the sum of the
+# rows' `ms`, so it is not wall-clock time — the gates, drains and browser starts
+# between suites are in none of the rows.
+if [ "$JSON" = 1 ]; then
+  printf '{"suites":[%s],"total":{"pass":%s,"fail":%s,"skip":%s,"unparsed":%s,"ms":%s},"failed_suites":%s,"skipped_suites":%s,"subset":%s,"suites_total":%s}\n' \
+    "$ROWS" "$p" "$f" "$sk" "$UNPARSED" "$tms" "$FAILED" "$SKIPPED_S" "$SUBSET" "$ALLN"
+fi
 [ "$FAILED" -eq 0 ]

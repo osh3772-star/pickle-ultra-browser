@@ -272,8 +272,13 @@ esac
 runx bash extensions/vault-intake/vault-intake-route.sh --no-sheet --help
 [ "$RC" = 0 ] && ok 'ext/help-not-first' '--help after another option, still rc=0' || no 'ext/help-not-first' "rc=$RC"
 
-NODEBIN="$(command -v node 2>/dev/null || true)"
-[ -z "$NODEBIN" ] && NODEBIN="$(bash -c '. "$1/bin/pu-config.sh" >/dev/null 2>&1; pu_node' _ "$TREE" 2>/dev/null || true)"
+NODEBIN="$(bash -c '. "$1/bin/pu-config.sh" >/dev/null 2>&1; pu_node' _ "$TREE" 2>/dev/null || true)"
+[ -z "$NODEBIN" ] && NODEBIN="$(command -v node 2>/dev/null || true)"
+# which node is the tree's answer first (na9 63차 P-136's rule, applied where this
+# tree has it): `pu_node` is PU_NODE → PICKLE_ULTRA_NODE → PATH → .tools/node, and
+# pu-config.sh prepends <tools>/node/bin to PATH, so the product prefers the tree's
+# own node over a different one on the caller's PATH. Reading PATH first here made
+# these cases measure a runtime the product would not have used.
 if [ -z "$NODEBIN" ]; then
   no 'node/exists' 'no node in this tree — the node entry points cannot be measured'
 else

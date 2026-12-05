@@ -730,6 +730,31 @@ Install configuration (sheet id, agent name) lives in
   today (they are named in the registry with their reason, and the suite says so
   on every run). `bash tests/test-suite-registry.sh` fails when a new suite is
   neither dispatched nor declared, and when a declared row stops being true.
+- **The runner's totals are the numbers it wrote per suite, and `--json` is the
+  same numbers (na9 65차 P-139 · 64차 P-137, ported 2026-12-06).** The totals used
+  to be re-read from the transcript the runner had just printed, so a failing
+  suite's own evidence was counted as a result: measured here with two stubs, a
+  failing suite that printed `FAIL totals run-tests: suites=2 PASS=99 FAIL=7`
+  above its own `PASS=1 FAIL=1` made the run say `PASS=103 FAIL=8` for a true 4/1.
+  Now every total, and every `--json` row, is the
+  `SUITE <name> PASS=<n|?> FAIL=<n|?> [SKIP=<n>] rc=<code> ms=<ms>` line the
+  runner wrote for that suite. A suite that leaves no answer prints its last
+  sentence as a `?` line under the `SUITE` line (`       ?  test-batch-fields:
+  node not found`) and the summary counts it in `unparsed=`; `skipped_suites=` counts
+  the suites that said `SKIP` with exit 2 (a skip is not a failure); a name the
+  runner does not know is a row too (`PASS=?`, `rc=2`, `answered=false`, reason
+  `unknown suite: <name>`).
+  `bash tests/run-tests.sh --json [names]` ends with one JSON line whose every
+  row is
+  `{"suite":"<name>","pass":0,"fail":0,"skip":0,"rc":0,"ms":0,"answered":true,"skipped":false}`:
+  `{"suites":[...],"total":{"pass":0,"fail":0,"skip":0,"unparsed":0,"ms":0},"failed_suites":0,"skipped_suites":0,"subset":false,"suites_total":42}`
+  — the totals are the rows summed, so the line and the human summary cannot
+  disagree, and `total.ms` is that sum too, **not wall-clock time**: the gates,
+  drains and browser starts between suites are in none of the rows. `--list`
+  prints the registry (`ALL`) in run order, that list is `suites_total`, and the
+  runner's header no longer keeps a second copy of it. `tests/test-runner-json.sh`
+  (`runnerjson`) drives the real runner in a synthetic tree over every shape a
+  suite prints and reads the line with `python3`'s JSON parser.
 - **The line says the document's own HTTP status (na9 18차 P-61, ported
   2026-12-01).** `open`/`read` now carry `http=<n>` when the site answered with
   an error page (>= 400) — before this port the browser lane measured the status
