@@ -420,3 +420,41 @@ that exits), a learned cache of plans (a plan that works twice is a site skill �
 what `skills/` is for), and any provider-specific request field (the endpoint contract is
 the OpenAI-compatible `chat/completions`; a key is named by an environment variable, never
 stored here).
+
+## 26·27·28차 drop (2026-12-05): two items taken, both real defects here
+
+The three delivered patches are cumulative from `11ebd44` again (26차 296 files at
+that round's own upload, 28차 306 files, 4.56 MB), so the 26~28차 delta was measured
+against their own 25차 tree: `11ebd44` + 25차 patch and `11ebd44` + 28차 patch, applied
+into two directories, then `diff -ruN` (**44 changed files, 6 new: `bin/batch-fields.mjs`,
+`bin/ref-paths.mjs`, `bin/procs-budget.mjs`, `tests/fp-ledger.sh`,
+`tests/test-frame-resume.sh`, `tests/test-frames-progress.sh`, `tests/test-dist-stamp.sh`,
+`dist/.sources.tsv`**). Almost all of it lands in modules this tree has never had, or in
+their framespop lane (this tree has no `test-frames-popups.sh`). Two findings did apply,
+and both were measured defects here before the port.
+
+### 26·27·28차 — taken
+
+| id | what this tree was missing (measured 2026-12-05) | what was taken | tests |
+|---|---|---|---|
+| 28차 P-131/P-133/P-135 bundle freshness | `doctor` compared **one entry file per bundle, by mtime, for three of six** bundles (`vault-sheet.mjs`, `vault-form.mjs`, `intake-all.mjs` were in neither list) while its verdict said "6 bundles present and newer than their sources"; a bundle is built from more than its entry (`dist/vault-intake.mjs` = four tools + `lib.mjs`, `dist/cdp-daemon.mjs` = its imports); and `dist/` is committed here, so mtime cannot answer at all. Measured: a stale `dist/vault-sheet.mjs` read PASS | `bin/build-dist.mjs` writes **`dist/.sources.tsv`** (`# pu-dist-stamp 1`, every file esbuild read per bundle with its sha256, 23 rows) using the metafile; prints and `chmod`s only what it wrote and names leftovers; `bin/pu-config.sh` gains `pu_dist_pairs` (the one six-row table), `pu_dist_stale` (`#mode stamp|entry|badstamp` + `<bundle>\t<why>`), `pu_dist_extra`, `pu_sha256`; `doctor`'s `dist` answer reads that rule (`stale bundle(s): … changed: …`, `no build stamp — entry files only`, `build stamp not understood`, stray file → WARN), its count comes from the table, and `--rebuild-dist` reports the new stamp | new suite `diststamp` **29/0**: table vs builder, this tree's stamp (header, every bundle, files + sha), a changed source names the bundle **and** the dependent bundle, a deleted one says `missing:`, an untouched bundle stays fresh, a bundle with no stamp row is named, `entry`/`badstamp` fallbacks, stray file ≠ stamp, doctor wiring (no second pair list) |
+| 28차 P-119/P-127/P-129/P-130 entry-point `--help` and `--json` | `bin/vault-login.mjs --help` → rc=2 usage on stderr; `vault-sheet.mjs --help` → rc=2; `vault-sheet.mjs status --from-json F` → `unrecognized arguments` for an option its own usage line advertised; the six `extensions/vault-intake/*.sh` answered `--help` only after sourcing the config and finding node (`PU_TOOLS=<empty> bash … --help` → `fail code=node`, rc=1); `vault-intake-route.sh --help` printed its header **plus six code lines** (`sed -n '2,40p'`); its `--json` line was a `python3 -c` in a file that already requires node (no python3 → no line, exit 0 unchanged) | every one of the six `.sh` files: header grown (pass-through options, `fail code=node`, `2 unknown option`) and a `-h|--help` case right after `set -uo pipefail`, before `pu-config.sh` and `pu_node`; `vault-login.mjs` one `USAGE` constant printed on `--help` (stdout, 0) and on the missing-argument path (stderr, 2); `vault-sheet.mjs` `USAGE_INIT`/`USAGE_STATUS` per subcommand, `--help` → both, `status` refuses init's five options with `error: --from-json belongs to init`; `vault-intake-route.sh` header cut at `set -uo pipefail` (not a line number), `--help` answered before config/node **anywhere in the argument list**, and `json_out` in node with the same separators/key order | `helpexit` **80 → 119** (rc / whole header / quiet stderr / `-h` for six extension entry points **with no node on any path**; route.sh prints no code line; `vault-login` and `vault-sheet` help, status option ownership, no-argument rc=2; the `--json` line parses and carries the same key order; no `python3` invocation left in the route) |
+
+Measured after the port: see README's suite table and the round's regression line. The
+`dist/` rebuild is byte-identical for the five bundles it did not change (checked with
+`cmp` against the committed copies before the vault-sheet edit), so the stamp adds data,
+not new bundle bytes; `vault-intake.mjs`/`vault-sheet.mjs` changed because
+`vault-sheet.mjs` did.
+
+### 26·27·28차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| 28차 `armAutoAttach` `filter:[{type:'page'}]`, `--popup-via-target` pausing for scoped refs, the popup line's `autoattach=skipped` field, `repro-oopif-popup.sh` | This daemon has **no popup-adoption machinery at all**: no `--popup-via-target`, no `--popup-autoattach`, no `Target.setAutoAttach`/`waitForDebuggerOnStart`, no `autoAttachNeeded`/`popupAutoAttachAdopt` (`grep autoattach bin/cdp-daemon.mjs bin/run.sh` = 0). It reports a popup as a browser-level `Target.targetCreated` signal with `openerId`; the 28차 change edits a page-script judgment this tree never runs, and the fixture it is measured on (`pvt-oopif-adopt`) is a case in their popup3 group |
+| 26차 framespop group progress (`GROUP framespop/<g>` on stderr, per-group append log), 27차 `popup2`/`popup3` split, `tests/fp-ledger.sh` resume ledger, `frameprog`/`fpresume` suites, the 220 s popup3 budget | Their framespop lane (`tests/test-frames-popups.sh`, 942→966 lines, 8→9 groups) does not exist here, and neither does the runner branch it feeds. Both are answers to a suite that outlives the 300 s call cap; this tree's runner (41 suites) has no such lane, and adding one would mean porting the popup subsystem first |
+| 27차 P-121 `bin/env-vars.mjs` scan boundary extended to `tests/`, P-119's `exit-codes` ENTRIES rows, P-124 `refpaths`, `batchfields`, `proc-budget` binary, 28차 P-127/P-128's `exit-codes` scanner (`process.exitCode`) | `bin/env-vars.mjs`, `bin/exit-codes.mjs`, `bin/ref-paths.mjs`, `bin/batch-fields.mjs` do not exist in this tree (the 25차 round declined the exit-code table for the same reason: it would have to be re-derived for this tree's seven entry points), and this `batch.sh` has no option loop or `%%BATCH-ADAPT%%` line for the `_src`/`unknown=` fields to sit on |
+| 27차 P-126 doc (`한 호출 = 한 묶음`) | **Already here**: `docs/DAEMON-KEEPALIVE.md` gained that section in `fc509d3` (2026-12-04) from the same upstream measurement |
+| 27차 P-113 follow-up — `run.sh --help chain` names `bin/chain.sh` (one routing table, `pu_help_routes_raw`) | Judged and not taken this round: the sibling entry points are documented by path in README §"Three lanes"/§"Self-test" and INSTALL, so the table would add a second list of programs to keep true (and a lock for each row) without a measured failure behind it. Their own table also names programs this tree lacks (`env-vars`, `chain-fields`, `reload-nav`) |
+| 26차 `--help \| grep -q` SIGPIPE sweep (`schema`, `pdf`, `planschema`, `skillschema`) | Those four suites are not in this tree; the piped-`--help` shape was already removed from every suite here that had it (25차 port, and `helpexit` compares whole text, not a pipe) |
+| 28차 `tests/` env-var table (140→154 rows), the `PU_TFP_*` rows, `PU_TOOLS` fix in `exitcodes`, their `dist/.sources.tsv` contents, their suite totals (116 suites, 2,690 PASS) | No env table here; no framespop runner switches to publish; their suite counts are their tree's |
+| `ai-gw` local commits (`c0acb61`, `0604cb0`, `eadf538`), the 4 Neon consult, the old consult conversations, the `intake` sheet in their Drive trash | Another repository, their account state, and a user decision about their own Drive |

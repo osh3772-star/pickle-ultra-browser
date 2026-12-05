@@ -21,7 +21,13 @@
 // Usage:
 //   vault-sheet.mjs init [--from-json FILE] [--agent-name NAME] [--new]
 //                        [--gog gog] [--dry-run] [--json] [--no-format]
-//   vault-sheet.mjs status [--json]
+//   vault-sheet.mjs status [--gog gog] [--json]
+//
+//   init and status take different options: --from-json, --agent-name, --new,
+//   --dry-run and --no-format belong to init, and status refuses them (exit 2)
+//   rather than passing them on. Each usage line below names only its own.
+//
+// -h/--help prints the two usage lines and exits 0.
 //
 //   --from-json   read logins from a JSON file instead of the vault CLI
 //                 (list of {site, username, password, method}); used for
@@ -58,9 +64,20 @@ import {
   parseArgs,
 } from "./lib.mjs";
 
-const USAGE =
-  "vault-sheet.mjs [init|status] [--from-json FILE] [--agent-name NAME] [--new] " +
+// One usage line per subcommand, and a caller reads the one they asked for: a
+// shared line used to promise init's five options to `status --help`, which is
+// the same lie the two wrappers stopped telling (na9 28차 P-127/P-129, ported
+// 2026-12-05). The file the wrappers exec into is the last place it could still
+// be read.
+const USAGE_INIT =
+  "vault-sheet.mjs init [--from-json FILE] [--agent-name NAME] [--new] " +
   "[--gog gog] [--dry-run] [--json] [--no-format]";
+const USAGE_STATUS = "vault-sheet.mjs status [--gog gog] [--json]";
+// both lines, each already in the shape one command's answer has (`parseArgs`
+// prefixes a single usage string itself, so the block carries its own prefix)
+const USAGE_ALL = `usage: ${USAGE_INIT}\nusage: ${USAGE_STATUS}`;
+// the options that are init's alone — named as such when status is handed one
+const INIT_ONLY = new Set(["--from-json", "--agent-name", "--new", "--dry-run", "--no-format"]);
 
 // ---------------------------------------------------------------- commands
 async function cmdInit(opts) {
@@ -334,8 +351,14 @@ function fileExists(p) {
 
 async function main(argv) {
   const cmd = argv[0];
+  // `--help` answers for the file itself (stdout, exit 0) — the same rule the six
+  // wrappers follow before they look for node. No argument stays a usage error.
+  if (cmd === "-h" || cmd === "--help") {
+    process.stdout.write(`${USAGE_ALL}\n`);
+    return 0;
+  }
   if (cmd !== "init" && cmd !== "status") {
-    process.stderr.write(`usage: ${USAGE}\n`);
+    process.stderr.write(`${USAGE_ALL}\n`);
     return 2;
   }
   const spec =
@@ -350,9 +373,19 @@ async function main(argv) {
           "no-format": "flag",
         }
       : { gog: "value", json: "flag" };
-  const opts = parseArgs(argv.slice(1), spec, USAGE);
+  const usage = cmd === "init" ? USAGE_INIT : USAGE_STATUS;
+  if (cmd === "status") {
+    // Name the rule the wrapper states, instead of `unrecognized arguments` for a
+    // flag the file's own help used to advertise: the option exists, for init.
+    const other = argv.slice(1).map((a) => a.replace(/=.*$/, "")).find((a) => INIT_ONLY.has(a));
+    if (other) {
+      process.stderr.write(`usage: ${usage}\nerror: ${other} belongs to init\n`);
+      return 2;
+    }
+  }
+  const opts = parseArgs(argv.slice(1), spec, usage);
   if (opts._.length) {
-    process.stderr.write(`usage: ${USAGE}\nerror: unrecognized arguments: ${opts._.join(" ")}\n`);
+    process.stderr.write(`usage: ${usage}\nerror: unrecognized arguments: ${opts._.join(" ")}\n`);
     return 2;
   }
   return cmd === "init" ? cmdInit(opts) : cmdStatus(opts);

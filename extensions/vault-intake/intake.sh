@@ -27,8 +27,20 @@
 # never from a constant in this script, so one checkout serves many users.
 # A sheet that cannot be read falls back to the local form once — no retry loop.
 #
-# Exit codes: 0 all rows stored and cleared · 1 something failed (see the lines)
+# Every option of intake-all.mjs is accepted here and passed through:
+#   --source auto|sheet|file · --file PATH · --sheet-id ID · --range RANGE ·
+#   --gog CMD · --attachments-dir DIR · --delete-sheet · --drop-sheet · --dry-run
+#
+# Exit codes: 0 all rows stored and cleared · 1 something failed (see the lines),
+#   or fail code=node when node was not found · 2 an option it does not know
+#   (every code but the node one is intake-all.mjs's own answer)
 set -uo pipefail
+# -h/--help prints this header and exits 0 before the configuration is sourced
+# and before node is looked for (na9 28차 P-119, ported 2026-12-05): a help request
+# used to need a config file and a node binary to answer `fail code=node`.
+case "${1:-}" in
+  -h|--help) sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../../bin/pu-config.sh"
 NODE="$(pu_node)" || { echo "fail code=node reason=node-not-found"; exit 1; }

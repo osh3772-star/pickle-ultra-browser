@@ -58,6 +58,19 @@ function sanitizeUrl(raw) {
   } catch { return ''; }
 }
 
+// (na9 28차 P-119, ported 2026-12-05) `--help` is a question that succeeded here
+// too — the rule P-108 set for the other entry points. The text is the one the
+// argument contract already printed on a missing argument, kept in one place so a
+// help request and a misuse cannot describe two different tools. An agent
+// following `next=ultra-vault-login` types this file directly, so it is an entry
+// point.
+const USAGE = [
+  'usage: vault-login.mjs <url> <vault-site> [--shot <path>] [--space <name>] [--id-sel <css>] [--pw-sel <css>] [--submit-sel <css>]',
+  '   or: vault-login.mjs --captcha-answer <text> --space <name> [--shot <path>] [--captcha-sel <css>] [--submit-sel <css>]',
+  '   options: [--state-file <path>] [--wait-answer-file <path>] [--wait-timeout <s>] [--settle-timeout <s>]',
+  '            [--otp <code> | --otp-file <path>] [--auth-hold <ms>]   (PU_AUTH_HOLD_MS, default 900000)',
+].join('\n');
+
 const args = process.argv.slice(2);
 let url = null, site = null;
 let idSel = null, pwSel = null, submitSel = null, captchaSel = null;
@@ -79,6 +92,7 @@ let settleTimeout = 12;
 const pos = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
+  if (a === '--help' || a === '-h') { process.stdout.write(USAGE + '\n'); process.exit(0); }
   if (a === '--id-sel') idSel = args[++i];
   else if (a === '--pw-sel') pwSel = args[++i];
   else if (a === '--submit-sel') submitSel = args[++i];
@@ -100,10 +114,7 @@ if (!captchaAnswer) {
   url = pos[0];
   site = pos[1];
   if (!url || !site) {
-    console.error('usage: vault-login.mjs <url> <vault-site> [--shot <path>] [--space <name>] [--id-sel <css>] [--pw-sel <css>] [--submit-sel <css>]');
-    console.error('   or: vault-login.mjs --captcha-answer <text> --space <name> [--shot <path>] [--captcha-sel <css>] [--submit-sel <css>]');
-    console.error('   options: [--state-file <path>] [--wait-answer-file <path>] [--wait-timeout <s>] [--settle-timeout <s>]');
-    console.error('            [--otp <code> | --otp-file <path>] [--auth-hold <ms>]   (PU_AUTH_HOLD_MS, default 900000)');
+    console.error(USAGE);
     process.exit(2);
   }
   const originIssue = checkOrigin(url, site);

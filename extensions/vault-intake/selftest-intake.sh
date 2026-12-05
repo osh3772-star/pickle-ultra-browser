@@ -14,9 +14,18 @@
 #   bash extensions/vault-intake/selftest-intake.sh
 #   bash extensions/vault-intake/selftest-intake.sh --keep     # keep the temp dir
 #
-# Exit codes: 0 every check passed · 1 a check failed · 2 no Google access
+# Options: --keep (selftest-intake.mjs has no other)
+#
+# Exit codes: 0 every check passed · 1 a check failed, or fail code=node when node
+#             was not found · 2 no Google access
 #             (in that case use extensions/vault-intake/vault-form.sh + extensions/vault-intake/intake.sh --source file)
 set -uo pipefail
+# -h/--help prints this header and exits 0 before the configuration is sourced
+# and before node is looked for (na9 28차 P-119, ported 2026-12-05): a help request
+# used to need a config file and a node binary to answer `fail code=node`.
+case "${1:-}" in
+  -h|--help) sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../../bin/pu-config.sh"
 NODE="$(pu_node)" || { echo "fail code=node reason=node-not-found"; exit 1; }

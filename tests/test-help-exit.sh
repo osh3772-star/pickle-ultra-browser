@@ -227,6 +227,99 @@ run bash bin/run.sh --help open read
 is 'routes/two-words' 2 "$RC"
 
 
+# ---- 6. the extension entry points and the node tools are entry points too ----
+# (na9 28차 P-119/P-127/P-129, ported 2026-12-05) Measured on this tree before the
+# port: `bin/vault-login.mjs --help` and `vault-sheet.mjs --help` answered rc=2
+# with usage on stderr, `vault-sheet.mjs status --from-json F` said "unrecognized
+# arguments" for an option the file's own help advertised, and the six shell
+# entry points under extensions/ answered `--help` only after reading the config
+# and finding node (no node → `fail code=node`, rc=1). `vault-intake-route.sh
+# --help` printed its header AND six lines of its own code (`sed -n '2,40p'`).
+#
+# These run with no node on any path: a help request must not need one.
+runx() { # run with PU_TOOLS pointed at an empty dir, so pu_node finds nothing
+  OUT="$(cd "$TREE" && HOME="$T/home" PICKLE_ULTRA_STATE_DIR="$T/state" TMPDIR="$T" \
+        PU_TOOLS="$T/no-tools" PU_NODE= PICKLE_ULTRA_NODE= \
+        timeout 20 "$@" 2>"$T/err.txt")"; RC=$?
+  ERR="$(cat "$T/err.txt" 2>/dev/null || true)"
+}
+mkdir -p "$T/no-tools"
+EXT_ENTRIES="vault-form.sh vault-sheet-init.sh vault-sheet-status.sh intake.sh selftest-intake.sh vault-intake-route.sh"
+for e in $EXT_ENTRIES; do
+  F="$TREE/extensions/vault-intake/$e"
+  if [ ! -f "$F" ]; then no "exists-ext-$e" "extensions/vault-intake/$e is missing"; continue; fi
+  WANT="$(HDR "$F")"
+  NL="$(printf '%s\n' "$WANT" | wc -l | tr -d ' ')"
+  runx bash "extensions/vault-intake/$e" --help
+  if [ "$RC" = 0 ]; then ok "rc-ext-$e" "--help rc=0 with no node"; else no "rc-ext-$e" "rc=$RC ($(printf '%s' "$ERR" | head -1))"; fi
+  if [ "$OUT" = "$WANT" ]; then ok "header-ext-$e" "all $NL header lines, byte for byte"
+  else
+    printf '%s\n' "$OUT" > "$T/got"
+    no "header-ext-$e" "first difference: $(printf '%s\n' "$WANT" | diff - "$T/got" 2>/dev/null | sed -n 1p)"
+  fi
+  if [ -z "$ERR" ]; then ok "quiet-ext-$e" "nothing on stderr"; else no "quiet-ext-$e" "$(printf '%s' "$ERR" | head -1)"; fi
+  runx bash "extensions/vault-intake/$e" -h
+  if [ "$RC" = 0 ] && [ "$OUT" = "$WANT" ]; then ok "short-ext-$e" "-h is the same answer"
+  else no "short-ext-$e" "-h rc=$RC"; fi
+done
+# the fixed range that walked into the code: the answer must end at the header
+run bash extensions/vault-intake/vault-intake-route.sh --help
+case "$OUT" in
+  *'set -uo pipefail'*|*'HERE='*|*'NODE='*) no 'ext/no-code' 'the help text walked into the code' ;;
+  *) ok 'ext/no-code' 'header only, no code lines' ;;
+esac
+# --help anywhere in the list, not only first (and before node is looked for)
+runx bash extensions/vault-intake/vault-intake-route.sh --no-sheet --help
+[ "$RC" = 0 ] && ok 'ext/help-not-first' '--help after another option, still rc=0' || no 'ext/help-not-first' "rc=$RC"
+
+NODEBIN="$(command -v node 2>/dev/null || true)"
+[ -z "$NODEBIN" ] && [ -x "$TREE/.tools/node/bin/node" ] && NODEBIN="$TREE/.tools/node/bin/node"
+if [ -z "$NODEBIN" ]; then
+  no 'node/exists' 'no node in this tree — the node entry points cannot be measured'
+else
+  # vault-login.mjs: the usage it printed on a missing argument, as a success
+  OUT="$("$NODEBIN" "$TREE/bin/vault-login.mjs" --help 2>"$T/err.txt")"; RC=$?
+  is 'node/vault-login-help-rc' 0 "$RC"
+  case "$OUT" in
+    usage:' vault-login.mjs <url> <vault-site>'*) ok 'node/vault-login-help-text' 'the usage on stdout' ;;
+    *) no 'node/vault-login-help-text' "$(printf '%s' "$OUT" | head -1)" ;;
+  esac
+  [ -s "$T/err.txt" ] && no 'node/vault-login-quiet' "$(head -1 "$T/err.txt")" || ok 'node/vault-login-quiet' 'nothing on stderr'
+  # a missing argument is still a usage error (the help path did not eat it)
+  "$NODEBIN" "$TREE/bin/vault-login.mjs" >/dev/null 2>&1; is 'node/vault-login-no-args' 2 "$?"
+  # vault-sheet.mjs: two usage lines, one per subcommand, and status refuses init's
+  OUT="$("$NODEBIN" "$TREE/extensions/vault-intake/vault-sheet.mjs" --help 2>&1)"; RC=$?
+  is 'node/sheet-help-rc' 0 "$RC"
+  is 'node/sheet-help-two-lines' 2 "$(printf '%s\n' "$OUT" | grep -c '^usage: vault-sheet.mjs')"
+  OUT="$("$NODEBIN" "$TREE/extensions/vault-intake/vault-sheet.mjs" status --help 2>&1)"
+  case "$OUT" in
+    'usage: vault-sheet.mjs status [--gog gog] [--json]') ok 'node/sheet-status-help' 'status names only its own options' ;;
+    *) no 'node/sheet-status-help' "$(printf '%s' "$OUT" | head -1)" ;;
+  esac
+  "$NODEBIN" "$TREE/extensions/vault-intake/vault-sheet.mjs" status --from-json x >/dev/null 2>"$T/err.txt"
+  is 'node/sheet-status-init-opt' 2 "$?"
+  case "$(cat "$T/err.txt")" in
+    *'belongs to init'*) ok 'node/sheet-status-init-opt-named' 'it says the option belongs to init' ;;
+    *) no 'node/sheet-status-init-opt-named' "$(head -1 "$T/err.txt")" ;;
+  esac
+  "$NODEBIN" "$TREE/extensions/vault-intake/vault-sheet.mjs" >/dev/null 2>&1; is 'node/sheet-no-args' 2 "$?"
+  # --json is written by node, not python3: one line of JSON a parser can read
+  printf '[{"site":"a.example.com","username":"u1","password":"p1","method":"password"}]\n' > "$T/vault.json"
+  OUT="$(cd "$T" && PU_TOOLS="$TREE/.tools" timeout 60 bash "$TREE/extensions/vault-intake/vault-intake-route.sh" \
+        --no-sheet --json --from-json "$T/vault.json" --out "$T/route" 2>/dev/null)"; RC=$?
+  JSON="$(printf '%s\n' "$OUT" | grep '^{' | head -1)"
+  if [ -n "$JSON" ] && "$NODEBIN" -e 'JSON.parse(process.argv[1])' "$JSON" 2>/dev/null; then
+    ok 'route/json-line' 'the --json line parses'
+  else no 'route/json-line' "${JSON:-no JSON line}"; fi
+  case "$JSON" in
+    *'"mode": "file"'*'"next": "send_form"'*) ok 'route/json-fields' 'same facts, same key order' ;;
+    *) no 'route/json-fields' "$JSON" ;;
+  esac
+  if grep -qE '^[[:space:]]*python3[[:space:]]' "$TREE/extensions/vault-intake/vault-intake-route.sh"; then
+    no 'route/no-python3' 'the json line still needs python3'
+  else ok 'route/no-python3' 'node writes it (the runtime this file already requires)'; fi
+fi
+
 RT="$TREE/tests/run-tests.sh"
 if bash -n "$RT" 2>/dev/null; then ok 'runner/parses' 'bash -n'; else no 'runner/parses' 'syntax error'; fi
 grep -q 'helpexit' "$RT" && ok 'runner/registered' 'helpexit' || no 'runner/registered' 'not in ALL'

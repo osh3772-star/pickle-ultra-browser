@@ -17,15 +17,26 @@
 #   bash extensions/vault-intake/vault-intake-route.sh --from-json F     # offline/test source
 #   bash extensions/vault-intake/vault-intake-route.sh --out DIR         # where inbox.csv goes
 #
-# Contract (stdout is ONE line, and never carries a value):
+# Contract (stdout is ONE line, and never carries a value; --json adds one
+# machine-readable line after it):
 #   route source=sheet sheet=ok created=yes|no rows=<n> sheet_url=<url> next=send_sheet
 #   route source=file  reason=gog_unavailable|sheet_failed|no_sheet rows=<n> format=csv
 #                      form=<path> connect=google-drive next=send_form+connect
 #   route source=file  reason=... form=<path> connect=- next=send_form      (--no-sheet)
 #   intake ok site=<site> cleared=yes ...                                   (--intake)
 #   fail code=<sheet+form|node> reason=<...>
+#
+# With --json, the line above is followed by the same facts as one JSON object
+# (every value a string; a path, never a value). It is written by node, the one
+# runtime this file already refuses to run without — measured 2026-12-05: while
+# this was a python3 one-liner, a host without python3 lost this line and the run
+# still exited 0, so a caller branching on --json read an empty answer as "no
+# facts":
+#   {"mode": "file", "reason": "no_sheet", "rows": "2", "format": "csv",
+#    "form": "<path>", "connect": "-", "next": "send_form"}
 # Exit: 0 when something is ready to hand to the user (or the intake ran),
-#       1 when neither branch produced anything.
+#       1 when neither branch produced anything (or fail code=node when node was
+#       not found), 2 an option it does not know.
 #
 # Rules that are not negotiable here (they are the boundary, not the plumbing):
 #   * only METADATA is read (site, username, whether a password exists); a
@@ -33,7 +44,17 @@
 #   * the form is written 0600 by vault-form.mjs and travels as a chat file;
 #   * a returned form goes to intake.sh --source file, which stores the row and
 #     shreds the file — this script never prints the file's contents.
+#
+# -h/--help prints this header and exits 0 before the configuration is sourced
+# and before node is looked for (as the first argument, or anywhere in the list).
 set -uo pipefail
+# (0) help first, anywhere in the list: a help request needs neither the config nor
+# node, so it is answered before either is looked for.
+for __a in "$@"; do
+  case "$__a" in
+    -h|--help) sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  esac
+done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../../bin/pu-config.sh"
 NODE="$(pu_node || true)"
@@ -55,19 +76,25 @@ while [ $# -gt 0 ]; do
     --from-json=*) FROM_JSON=${1#--from-json=}; shift ;;
     --out) OUTDIR=${2:?--out needs a directory}; shift 2 ;;
     --out=*) OUTDIR=${1#--out=}; shift ;;
-    -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo pipefail/{/^set -uo pipefail/d;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "fail code=usage reason=$(printf '%s' "$1" | tr -d '\n')" >&2; exit 2 ;;
   esac
 done
 
 json_out() { # key=value ... -> the same facts as JSON on one line
-  python3 -c '
-import json, sys
-d = {}
-for a in sys.argv[1:]:
-    k, _, v = a.partition("=")
-    d[k] = v
-print(json.dumps(d, ensure_ascii=False))' "$@"
+  # node, not python3 (na9 28차 P-130, ported 2026-12-05): this file already stops
+  # with `fail code=node` when node is missing, and python3 is the vault's
+  # dependency, not this entry point's. The separators and the key order are the
+  # ones this line always had, so a caller that matched the old text keeps matching.
+  "$NODE" -e '
+const parts = process.argv.slice(1).map((a) => {
+  const i = a.indexOf("=");
+  const k = i < 0 ? a : a.slice(0, i);
+  const v = i < 0 ? "" : a.slice(i + 1);
+  return JSON.stringify(k) + ": " + JSON.stringify(v);
+});
+process.stdout.write("{" + parts.join(", ") + "}\n");
+' "$@"
 }
 
 # ---------------------------------------------------------------- 1. intake mode

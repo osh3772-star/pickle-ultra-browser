@@ -304,6 +304,13 @@ per-tool bundles (`vault-sheet`, `vault-form`, `intake-all`) and the `cdp-daemon
 The intake bundles still use this tree's `agent-vault/vault.py`, `gog` and `.sh` wrappers; the daemon finds
 `bin/chrome-wrapper.sh` one level up (or `$CHROME_PATH`) and keeps its profile under the state dir.
 
+The build also writes **`dist/.sources.tsv`** (na9 28차 P-133, ported 2026-12-05): every file esbuild read
+for each bundle, with the sha256 it read. `doctor`'s `dist` line and `tests/test-dist-stamp.sh` read that
+stamp instead of comparing one entry file by mtime, so a bundle counts as fresh only when **every** file it
+was built from is unchanged — and that survives a `git clone` or a tar, where mtimes say nothing. Rebuild
+when the line says `stale bundle(s):`; a file in `dist/` that no build wrote is named (`WARN`) rather than
+passed over. The build prints and `chmod`s only the bundles it wrote itself.
+
 ### Start-up: what a cold read costs and why (2026-11-29)
 
 Cold read = daemon spawn + Chromium launch + navigation, measured on loopback fixtures
@@ -621,7 +628,42 @@ Install configuration (sheet id, agent name) lives in
   everything. The list, the match and the print come from one rule, so a name that
   is listed always has a section — `helpexit` asserts exactly that, and that `--help
   open` carries `--diff` while no other command's line leaks in.
+- **The extension entry points and the node tools answer `--help` too (na9 28차
+  P-119/P-127/P-129/P-130, ported 2026-12-05).** The same question was still being
+  answered as a failure one directory down: `bin/vault-login.mjs --help` and
+  `extensions/vault-intake/vault-sheet.mjs --help` exited 2 with usage on stderr,
+  `vault-sheet.mjs status --from-json F` said "unrecognized arguments" for an
+  option the file's own usage line advertised (init's five options were promised to
+  `status`), the six `.sh` entry points under `extensions/` answered only after
+  reading the config and finding node (no node → `fail code=node`, exit 1), and
+  `vault-intake-route.sh --help` printed its header **and six lines of its own
+  code** (`sed -n '2,40p'`, a fixed range). Now every one prints its own header (or
+  its own usage lines) on stdout with exit 0 before the config is sourced or node is
+  looked for; `status` names the option's owner (`error: --from-json belongs to
+  init`, exit 2) and each subcommand's usage names only its own options. The same
+  file's `--json` line was a `python3` one-liner in a file that already refuses to
+  run without node: on a host without python3 it printed nothing and still exited 0,
+  so a caller branching on `--json` read "no facts". It is written by node now, with
+  the separators and key order the line always had. `helpexit` 119 assertions.
 
+- **A bundle is fresh when every file it was built from is unchanged (na9 28차
+  P-131/P-133/P-135, ported 2026-12-05).** `doctor` compared one entry file per
+  bundle, by mtime, for three of the six bundles — `vault-sheet.mjs`,
+  `vault-form.mjs` and `intake-all.mjs` were in neither list — while its verdict
+  read "6 bundles present and newer than their sources". A bundle is not one file
+  either: `dist/vault-intake.mjs` is the four tools plus `lib.mjs`, and
+  `dist/cdp-daemon.mjs` the modules it imports; and this tree commits `dist/`, so
+  after a checkout or a tar every mtime is the same and a source restored from an
+  older copy looks fresh. Now `bin/build-dist.mjs` records what it actually read in
+  `dist/.sources.tsv` (sha256 per file per bundle, 23 rows on this tree), `doctor`
+  answers from that stamp (and says `no build stamp — entry files only` when there is
+  none, `not understood` when the format is not its own), and the bundle table lives
+  once in `bin/pu-config.sh` (`pu_dist_pairs`) so the count in the verdict and the
+  check are the same six lines. `doctor --rebuild-dist` reports what the new stamp
+  says, not what the build claimed. A file in `dist/` that no build wrote used to be
+  printed as the build's own output and `chmod`ed 0755; it is now named as leftover.
+  `diststamp` (29 assertions) locks the table against the builder, this tree's stamp,
+  changed/deleted/untouched sources, both fallbacks and the stray-file answer.
 - **An argument a command does not take is refused, not dropped (na9 19차
   P-69/P-71/P-72, ported 2026-12-02).** Before this port `run.sh read <url>
   --leann` read the page with the filter off and said nothing (the caller thought
