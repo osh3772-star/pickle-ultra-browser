@@ -72,13 +72,15 @@ if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc= ms="
   local name="$1" out rc pf t0 t1 ms why skipped=0 ans=1
-  t0=$(date +%s%N 2>/dev/null || date +%s)
   # Browser-heavy suites each boot their own daemon; stop the previous one so
   # the thread budget of a small container starts clean (a leftover daemon plus
   # a fresh one can exhaust ulimit -u and look like a product failure).
   case "$name" in
     guard|leak|features|selftest|detectfail|vaultlogin|startup|pdf|check|portlive|typelive|doctorprocs) bash "$TREE/bin/run.sh" stop >/dev/null 2>&1; sleep 1 ;;
   esac
+  # `ms` is the suite's own time: the stop above belongs to the runner's isolation,
+  # not to the row (so `total.ms` is the rows summed, never wall clock).
+  t0=$(date +%s%N 2>/dev/null || date +%s)
   case "$name" in
     detect)    out=$(python3 "$HERE/test-detect.py" 2>&1); rc=$? ;;
     routecache) out=$(bash "$HERE/test-routecache.sh" 2>&1); rc=$? ;;
