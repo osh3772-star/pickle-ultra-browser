@@ -273,7 +273,7 @@ runx bash extensions/vault-intake/vault-intake-route.sh --no-sheet --help
 [ "$RC" = 0 ] && ok 'ext/help-not-first' '--help after another option, still rc=0' || no 'ext/help-not-first' "rc=$RC"
 
 NODEBIN="$(command -v node 2>/dev/null || true)"
-[ -z "$NODEBIN" ] && [ -x "$TREE/.tools/node/bin/node" ] && NODEBIN="$TREE/.tools/node/bin/node"
+[ -z "$NODEBIN" ] && NODEBIN="$(bash -c '. "$1/bin/pu-config.sh" >/dev/null 2>&1; pu_node' _ "$TREE" 2>/dev/null || true)"
 if [ -z "$NODEBIN" ]; then
   no 'node/exists' 'no node in this tree — the node entry points cannot be measured'
 else
