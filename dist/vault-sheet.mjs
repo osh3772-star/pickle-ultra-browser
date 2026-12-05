@@ -536,7 +536,11 @@ ${msg ? "error: " + msg + "\n" : ""}`);
 }
 
 // extensions/vault-intake/vault-sheet.mjs
-var USAGE = "vault-sheet.mjs [init|status] [--from-json FILE] [--agent-name NAME] [--new] [--gog gog] [--dry-run] [--json] [--no-format]";
+var USAGE_INIT = "vault-sheet.mjs init [--from-json FILE] [--agent-name NAME] [--new] [--gog gog] [--dry-run] [--json] [--no-format]";
+var USAGE_STATUS = "vault-sheet.mjs status [--gog gog] [--json]";
+var USAGE_ALL = `usage: ${USAGE_INIT}
+usage: ${USAGE_STATUS}`;
+var INIT_ONLY = /* @__PURE__ */ new Set(["--from-json", "--agent-name", "--new", "--dry-run", "--no-format"]);
 async function cmdInit(opts) {
   const cfg = loadConfig();
   if (opts.agent_name) cfg.agent_name = opts.agent_name;
@@ -783,8 +787,13 @@ function fileExists(p) {
 }
 async function main(argv) {
   const cmd = argv[0];
+  if (cmd === "-h" || cmd === "--help") {
+    process.stdout.write(`${USAGE_ALL}
+`);
+    return 0;
+  }
   if (cmd !== "init" && cmd !== "status") {
-    process.stderr.write(`usage: ${USAGE}
+    process.stderr.write(`${USAGE_ALL}
 `);
     return 2;
   }
@@ -797,9 +806,19 @@ async function main(argv) {
     "dry-run": "flag",
     "no-format": "flag"
   } : { gog: "value", json: "flag" };
-  const opts = parseArgs(argv.slice(1), spec, USAGE);
+  const usage = cmd === "init" ? USAGE_INIT : USAGE_STATUS;
+  if (cmd === "status") {
+    const other = argv.slice(1).map((a) => a.replace(/=.*$/, "")).find((a) => INIT_ONLY.has(a));
+    if (other) {
+      process.stderr.write(`usage: ${usage}
+error: ${other} belongs to init
+`);
+      return 2;
+    }
+  }
+  const opts = parseArgs(argv.slice(1), spec, usage);
   if (opts._.length) {
-    process.stderr.write(`usage: ${USAGE}
+    process.stderr.write(`usage: ${usage}
 error: unrecognized arguments: ${opts._.join(" ")}
 `);
     return 2;

@@ -16,8 +16,21 @@
 // temporary install (npm i esbuild in /tmp) so no node_modules/ appears here.
 // Two build-time patches keep the bundles relocatable (see below); they fail
 // loudly if the source lines they target change.
+//
+// The build also writes `dist/.sources.tsv` (na9 28차 P-133, ported 2026-12-05):
+// every file esbuild read for each bundle, with the sha256 it read. `pu_dist_pairs`
+// in bin/pu-config.sh names one source per bundle and that is not what a bundle is
+// — `dist/cdp-daemon.mjs` is built from the modules it imports and
+// `dist/vault-intake.mjs` from the four tools plus lib.mjs — so doctor and
+// tests/test-dist-stamp.sh read the stamp instead of guessing from one mtime.
+//
+// The report at the end names only the files this run wrote (P-135); a file it did
+// not write is listed as such, never printed as its output, and never chmod'ed —
+// dist/ can hold a leftover a person can run, and this build will not pretend it
+// made it.
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 const REPO = path.resolve(new URL("..", import.meta.url).pathname);
@@ -102,6 +115,7 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
 
 const common = {
   bundle: true,
+  metafile: true,   // what the stamp below is written from
   platform: "node",
   target: "node22",
   format: "esm",
@@ -110,39 +124,80 @@ const common = {
   logLevel: "warning",
 };
 
-await esbuild.build({
+const built = [];   // [bundle, metafile] — the stamp's rows come from here
+
+const rDispatcher = await esbuild.build({
   ...common,
   stdin: { contents: dispatcher, resolveDir: EXT, sourcefile: "vault-intake-cli.mjs", loader: "js" },
   outfile: path.join(DIST, "vault-intake.mjs"),
   plugins: [libRootPatch],
 });
+built.push(["vault-intake.mjs", rDispatcher.metafile]);
 
 for (const [src, out] of [
   ["vault-sheet.mjs", "vault-sheet.mjs"],
   ["vault-form.mjs", "vault-form.mjs"],
   ["intake-all.mjs", "intake-all.mjs"],
 ]) {
-  await esbuild.build({
+  const r = await esbuild.build({
     ...common,
     entryPoints: [path.join(EXT, src)],
     outfile: path.join(DIST, out),
     plugins: [libRootPatch],
   });
+  built.push([out, r.metafile]);
 }
 
 for (const f of ["cdp-daemon.mjs", "cdp-client.mjs"]) {
-  await esbuild.build({
+  const r = await esbuild.build({
     ...common,
     entryPoints: [path.join(REPO, "bin", f)],
     outfile: path.join(DIST, f),
     plugins: f === "cdp-daemon.mjs" ? [daemonWrapperPatch] : [],
   });
+  built.push([f, r.metafile]);
 }
 
-for (const f of fs.readdirSync(DIST).sort()) {
+// The stamp. Paths are written relative to the tree root however this script was
+// started (`node /abs/bin/build-dist.mjs` from anywhere); esbuild reports its
+// inputs relative to the working directory, and the dispatcher's virtual entry
+// (`vault-intake-cli.mjs`) is not a file, so the builder itself is recorded as
+// every bundle's source — its inline dispatcher and patches ARE bundle content.
+const STAMP = path.join(DIST, ".sources.tsv");
+const BUILDER = "bin/build-dist.mjs";
+const hex = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+const rows = [];
+for (const [bundle, meta] of built) {
+  const srcs = new Set([BUILDER]);
+  for (const out of Object.values(meta.outputs)) {
+    for (const input of Object.keys(out.inputs)) {
+      const abs = path.isAbsolute(input) ? input : path.resolve(process.cwd(), input);
+      const rel = path.relative(REPO, abs);
+      if (rel.startsWith("..") || !fs.existsSync(abs)) continue;   // outside the tree, or virtual
+      srcs.add(rel.split(path.sep).join("/"));
+    }
+  }
+  for (const rel of [...srcs].sort()) rows.push(`${bundle}\t${rel}\t${hex(path.join(REPO, rel))}`);
+}
+fs.writeFileSync(STAMP, `# pu-dist-stamp 1\n${rows.join("\n")}\n`);
+
+// Only what this build wrote is reported and made executable (P-135). The loop
+// used to walk the whole directory, so a file left in dist/ (a copy of an older
+// bundle, a `.bak`) was printed exactly like a bundle this build had just
+// produced — the one answer an operator gets to "what did the build write?" — and
+// chmod'ed 0755 on the way out, making a leftover runnable.
+const wrote = new Set(built.map(([f]) => f));
+for (const f of [...wrote].sort()) {
   const p = path.join(DIST, f);
-  if (!fs.statSync(p).isFile()) continue;
   fs.chmodSync(p, 0o755);
   console.log(`${f}\t${fs.statSync(p).size} bytes`);
 }
-console.log(`dist/ written to ${DIST}`);
+// Files the table does not name and this build did not write: say so instead of
+// printing them as output. They are not deleted — a build never owns what it did
+// not write — but a reader is told they are there and that nothing checks them.
+const extra = fs.readdirSync(DIST).sort()
+  .filter((f) => !wrote.has(f) && f !== ".sources.tsv" && fs.statSync(path.join(DIST, f)).isFile());
+if (extra.length) {
+  console.log(`dist/ also holds ${extra.length} file(s) this build did not write: ${extra.join(" ")} — the bundle table does not name them and nothing checks them`);
+}
+console.log(`dist/ written to ${DIST} (stamp: ${path.basename(STAMP)}, ${rows.length} rows)`);

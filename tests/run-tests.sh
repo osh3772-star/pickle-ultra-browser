@@ -9,7 +9,7 @@
 #         snapfold resend axhash pdf portcases check portlive typelive keepalive
 #         sheetdrop doctorprobe startlock doctorprocs selname httpstatus opendiff
 #         argguard planschema suiteregistry skillschema configschema urlmask
-#         runnergate nlroute helpexit
+#         runnergate nlroute helpexit diststamp
 # Each suite prints its own PASS/FAIL lines; this runner adds one summary line
 # per suite and a total. Exit 0 only when no suite failed.
 set -uo pipefail
@@ -59,7 +59,7 @@ proc_gate() { # $1 = suite that is about to run
   return 0
 }
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit diststamp"
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then set -- $ALL; fi
 
 run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
@@ -115,6 +115,9 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc="
     # question that succeeded — every entry point answers it on stdout with exit 0
     # and the whole header, and a misuse still exits 2.
     helpexit)  out=$(bash "$HERE/test-help-exit.sh" 2>&1); rc=$? ;;
+    # (P-131/P-133/P-135, na9 28차, ported 2026-12-05): a bundle is fresh when every
+    # file it was BUILT from is unchanged — dist/.sources.tsv, not one mtime.
+    diststamp) out=$(bash "$HERE/test-dist-stamp.sh" 2>&1); rc=$? ;;
     # The judgement gate (2026-12-03): skill -> model plan -> chain, with a local
     # fake model and stub executor, so no key and no Chrome are involved.
     nlroute)   out=$(bash "$HERE/test-nl-route.sh" 2>&1); rc=$? ;;

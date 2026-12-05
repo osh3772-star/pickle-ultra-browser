@@ -396,3 +396,122 @@ pu_url_value() { # a bare URL (a human line, no `url=` field) -> the masked URL
   out=$("$node" "$PU_BIN/url-mask.mjs" --url "$s" 2>/dev/null) || out=""
   printf '%s' "${out:-$s}"
 }
+
+# --- the bundles in dist/ (na9 28차 P-131/P-133/P-135, ported 2026-12-05) ------
+# One table for the six programs the tree ships built: which bundle stands for
+# which source. `doctor` asked "is this bundle older than the file it was built
+# from?" with a hand-copied list of three (`vault-sheet.mjs`, `vault-form.mjs` and
+# `intake-all.mjs` were in neither) while its own verdict line said "6 bundles
+# present and newer than their sources" — measured on this tree 2026-12-05: a
+# stale `dist/vault-sheet.mjs` read as PASS. A bundle that silently runs old code
+# is worse than a missing one, so the claim and the check are now the same six
+# lines. `tests/test-dist-stamp.sh` locks the list against `bin/build-dist.mjs`.
+#   pu_dist_pairs          -> "<bundle>:<source>", one line per bundle
+#   pu_dist_stamp [tree]   -> the stamp file the build writes
+#   pu_dist_stale [tree]   -> "#mode stamp|entry|badstamp" then "<bundle>\t<why>"
+#   pu_dist_extra [tree]   -> files in dist/ the bundle table does not name
+#   pu_sha256 <file>       -> hex digest, or nothing when no tool here computes it
+pu_dist_pairs() { # <bundle>:<source> — one line per bundle in dist/
+  printf '%s\n' \
+    'cdp-daemon.mjs:bin/cdp-daemon.mjs' \
+    'cdp-client.mjs:bin/cdp-client.mjs' \
+    'vault-intake.mjs:extensions/vault-intake/lib.mjs' \
+    'vault-sheet.mjs:extensions/vault-intake/vault-sheet.mjs' \
+    'vault-form.mjs:extensions/vault-intake/vault-form.mjs' \
+    'intake-all.mjs:extensions/vault-intake/intake-all.mjs'
+}
+
+# `pu_dist_pairs` names ONE source per bundle, and a bundle is not one file:
+# `dist/cdp-daemon.mjs` is built from the modules it imports (cdp-client helpers,
+# extract-facts …) and `dist/vault-intake.mjs` from the four tools plus lib.mjs,
+# while the table names one each. Changing one of the others left doctor saying
+# "6 bundles present and newer than their sources" with the old code still in the
+# bundle; and the comparison was an mtime, so a source restored from an older copy
+# (git checkout, tar — this tree's dist/ is committed) read as fresh.
+# `bin/build-dist.mjs` records, in `dist/.sources.tsv`, every file esbuild read for
+# each bundle with the sha256 it read — the build's own answer, not a second
+# hand-written list.
+#
+#   pu_dist_stale [tree]   prints "#mode stamp|entry|badstamp" and then one line
+#                         per stale bundle: "<bundle>\t<why>"
+#     stamp     the stamp was read; a bundle is stale when any file it was built
+#               from changed ("changed: a b") or is gone ("missing: a"), and a
+#               bundle with no row is named instead of assumed fresh
+#     entry     there is no stamp (an older install, or no build yet): only the
+#               pair table's entry file is compared, by mtime, and the caller is
+#               told that is all that was checked
+#     badstamp  a stamp exists but its format is not this one; nothing is claimed
+#               fresh (the caller warns and names the rebuild)
+pu_dist_stamp() { printf '%s\n' "${1:-${PU_HOME:-$(dirname "$PU_BIN")}}/dist/.sources.tsv"; }
+
+pu_sha256() { # <file> — hex digest, or nothing when no tool here can compute it
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.*= //'
+  fi
+}
+
+pu_dist_stale() { # [tree] — see the rule above; one line per stale bundle
+  local root="${1:-${PU_HOME:-$(dirname "$PU_BIN")}}"
+  local stamp; stamp="$root/dist/.sources.tsv"
+  local first="" pair b f path sha why chg miss
+  if [ ! -f "$stamp" ]; then
+    printf '#mode\tentry\n'
+    for pair in $(pu_dist_pairs); do
+      b="${pair%%:*}"; f="$root/${pair#*:}"
+      [ -f "$f" ] && [ -f "$root/dist/$b" ] || continue
+      [ "$f" -nt "$root/dist/$b" ] && printf '%s\tentry file is newer: %s\n' "$b" "${pair#*:}"
+    done
+    return 0
+  fi
+  IFS= read -r first < "$stamp" || first=""
+  case "$first" in
+    '# pu-dist-stamp 1') ;;
+    *) printf '#mode\tbadstamp\n'; return 0 ;;
+  esac
+  printf '#mode\tstamp\n'
+  declare -A WANT=() SEEN=() HASH=()
+  while IFS=$'\t' read -r b path sha; do
+    case "$b" in ''|'#'*) continue ;; esac
+    [ -n "$path" ] || continue
+    WANT["$b"]="${WANT[$b]:-}$path"$'\t'"$sha"$'\n'
+    SEEN["$b"]=1
+  done < "$stamp"
+  for pair in $(pu_dist_pairs); do
+    b="${pair%%:*}"
+    if [ -z "${SEEN[$b]:-}" ]; then
+      printf '%s\tno stamp row (built before the stamp existed) — rebuild\n' "$b"
+      continue
+    fi
+    chg=""; miss=""
+    while IFS=$'\t' read -r path sha; do
+      [ -n "$path" ] || continue
+      if [ ! -f "$root/$path" ]; then miss="${miss} ${path}"; continue; fi
+      if [ -z "${HASH[$path]+set}" ]; then HASH["$path"]="$(pu_sha256 "$root/$path")"; fi
+      [ "${HASH[$path]}" = "$sha" ] || chg="${chg} ${path}"
+    done <<< "${WANT[$b]}"
+    if [ -n "$chg" ] || [ -n "$miss" ]; then
+      why=""
+      [ -n "$chg" ] && why="changed:${chg}"
+      [ -n "$miss" ] && why="${why}${why:+ }missing:${miss}"
+      printf '%s\t%s\n' "$b" "$why"
+    fi
+  done
+  return 0
+}
+
+# A file in dist/ that the bundle table does not name was written by no build, so
+# no check covers it — yet a person can run it. doctor says so (WARN) instead of
+# letting "6 bundles match" be read as "this directory is fine".
+pu_dist_extra() { # [tree] — files in dist/ that the bundle table does not name
+  local root="${1:-${PU_HOME:-$(dirname "$PU_BIN")}}"
+  local pairs=" $(pu_dist_pairs | cut -d: -f1 | tr '\n' ' ') " f b
+  [ -d "$root/dist" ] || return 0
+  for f in "$root"/dist/* "$root"/dist/.[!.]*; do
+    [ -f "$f" ] || continue
+    b="$(basename "$f")"
+    case "$b" in .sources.tsv) continue ;; esac
+    case "$pairs" in *" $b "*) continue ;; esac
+    printf '%s\n' "$b"
+  done
+}

@@ -180,11 +180,14 @@ fi
 
 # --- dist bundles ------------------------------------------------------------
 # dist/ is what an install without esbuild runs, so "are the bundles there and
-# newer than their sources" is a real check — and the reason it fails is almost
-# always that nobody knows the rebuild command. esbuild is never installed in
-# this tree, so the command is only usable with a directory handed in: look for
-# one first and print the command with it filled in.
-DIST_ENTRIES="cdp-daemon.mjs cdp-client.mjs vault-intake.mjs vault-sheet.mjs vault-form.mjs intake-all.mjs"
+# built from what is in the tree now" is a real check — and the reason it fails is
+# almost always that nobody knows the rebuild command. The source set is the one
+# bin/build-dist.mjs recorded in dist/.sources.tsv (na9 28차 P-133, ported
+# 2026-12-05); before that this loop compared one entry file per bundle by mtime,
+# which is not what a bundle is and not what this tree's committed dist/ can prove.
+# esbuild is never installed in this tree, so the command is only usable with a
+# directory handed in: look for one first and print the command with it filled in.
+DIST_ENTRIES="$(pu_dist_pairs | cut -d: -f1 | tr '\n' ' ')"
 ESB_DIR=""
 for cand in "${PU_ESBUILD_DIR:-}" "$PU_HOME/.tools/esbuild" "${XDG_CACHE_HOME:-$HOME/.cache}/pu-esbuild"; do
   [ -n "$cand" ] || continue
@@ -195,15 +198,33 @@ if [ -n "$ESB_DIR" ]; then
 else
   REBUILD="PU_ESBUILD_DIR=<dir with node_modules/esbuild> node bin/build-dist.mjs"
 fi
-DIST_MISSING=""; DIST_STALE=""
-for f in $DIST_ENTRIES; do
-  [ -s "$PU_HOME/dist/$f" ] || DIST_MISSING="$DIST_MISSING $f"
-done
-for pair in "cdp-daemon.mjs:bin/cdp-daemon.mjs" "cdp-client.mjs:bin/cdp-client.mjs" "vault-intake.mjs:extensions/vault-intake/lib.mjs"; do
-  d="${pair%%:*}"; s="$PU_HOME/${pair#*:}"
-  [ -f "$s" ] && [ -f "$PU_HOME/dist/$d" ] || continue
-  [ "$s" -nt "$PU_HOME/dist/$d" ] && DIST_STALE="$DIST_STALE $d"
-done
+DIST_MISSING=""; DIST_STALE=""; DIST_WHY=""; DIST_MODE="stamp"; DIST_EXTRA=""
+# A bundle is stale when a file it was BUILT FROM changed — the build's own list,
+# not the one entry line pu_dist_pairs names. The rule is pu_dist_stale() in
+# pu-config.sh, shared with tests/test-dist-stamp.sh.
+#
+# The directory can also hold something no build wrote (P-135): a copy of an older
+# bundle, a `.bak`. The bundle table does not name it, so no check covers it, yet a
+# person can run it. That is said out loud (WARN) instead of leaving "6 bundles
+# match" to be read as "this directory is fine".
+dist_scan() {
+  DIST_MISSING=""; DIST_STALE=""; DIST_WHY=""; DIST_MODE="stamp"; DIST_EXTRA=""
+  local f __kind __why
+  for f in $DIST_ENTRIES; do
+    [ -s "$PU_HOME/dist/$f" ] || DIST_MISSING="$DIST_MISSING $f"
+  done
+  while IFS=$'\t' read -r __kind __why; do
+    case "$__kind" in
+      '#mode') DIST_MODE="${__why:-stamp}" ;;
+      '') ;;
+      *) DIST_STALE="$DIST_STALE $__kind"; [ -n "$__why" ] && [ -z "$DIST_WHY" ] && DIST_WHY="$__why" ;;
+    esac
+  done <<< "$(pu_dist_stale "$PU_HOME")"
+  DIST_EXTRA="$(pu_dist_extra "$PU_HOME" | tr '\n' ' ')"
+  [ -n "$DIST_EXTRA" ] && DIST_EXTRA="${DIST_EXTRA% }"
+}
+dist_scan
+PU_DIST_COUNT="$(printf '%s\n' $DIST_ENTRIES | wc -l | tr -d ' ')"
 # --rebuild-dist: rebuild the bundles here instead of only naming the command.
 # esbuild is never installed in this tree; the rebuild runs only when a
 # directory with esbuild is available, and a missing one is reported as SKIP
@@ -215,8 +236,14 @@ dist_rebuild() {
   fi
   local log; log="$(mktemp "${TMPDIR:-/tmp}/pu-dist-XXXXXX.log")"
   if PU_ESBUILD_DIR="$ESB_DIR" node "$PU_HOME/bin/build-dist.mjs" > "$log" 2>&1; then
-    local n; n=$(ls -1 "$PU_HOME"/dist/*.mjs 2>/dev/null | wc -l)
-    ok "dist-rebuild" "rebuilt $n bundles from sources (esbuild: $ESB_DIR; the tree stays clean)"
+    # The sentence reports what the new stamp says, not what the build claimed:
+    # a rebuild that leaves a bundle stale is still stale.
+    dist_scan
+    if [ -n "$DIST_STALE" ]; then
+      bad "dist-rebuild" "rebuilt $PU_DIST_COUNT bundles and the stamp still disagrees:$DIST_STALE ($DIST_WHY) — log: $log"
+      return 1
+    fi
+    ok "dist-rebuild" "rebuilt $PU_DIST_COUNT bundles from sources (esbuild: $ESB_DIR; the tree stays clean; stamp written)"
     DIST_MISSING=""; DIST_STALE=""
   else
     bad "dist-rebuild" "build-dist.mjs failed (log: $log; last line: $(tail -1 "$log" | cut -c1-160))"
@@ -231,9 +258,15 @@ fi
 if [ -n "$DIST_MISSING" ]; then
   warn "dist" "bundle(s) missing:$DIST_MISSING — build them with: $REBUILD"
 elif [ -n "$DIST_STALE" ]; then
-  warn "dist" "stale bundle(s):$DIST_STALE — rebuild with: $REBUILD$([ -z "$ESB_DIR" ] && echo ' (esbuild must be installed outside this tree; nothing is added to it)')"
+  warn "dist" "stale bundle(s):$DIST_STALE — ${DIST_WHY:-a file it was built from changed}$([ "$DIST_MODE" = entry ] && echo ' (no build stamp — entry files only)'); rebuild with: $REBUILD$([ -z "$ESB_DIR" ] && echo ' (esbuild must be installed outside this tree; nothing is added to it)')"
+elif [ "$DIST_MODE" = badstamp ]; then
+  warn "dist" "build stamp not understood ($(pu_dist_stamp "$PU_HOME")) — freshness is unknown, not fine; rebuild with: $REBUILD"
+elif [ -n "$DIST_EXTRA" ]; then
+  warn "dist" "$PU_DIST_COUNT bundles match the files they were built from, but dist/ also holds file(s) this build did not write:$DIST_EXTRA — the bundle table does not name them, so no check covers them and a person can still run them; remove them or rebuild with: $REBUILD"
+elif [ "$DIST_MODE" = entry ]; then
+  ok "dist" "$PU_DIST_COUNT bundles present and newer than their entry files — no build stamp, so the other files in each bundle were not checked (a rebuild records them)${ESB_DIR:+ (rebuild: $REBUILD)}"
 else
-  ok "dist" "$(printf '%s\n' $DIST_ENTRIES | wc -l | tr -d ' ') bundles present and newer than their sources${ESB_DIR:+ (rebuild: $REBUILD)}"
+  ok "dist" "$PU_DIST_COUNT bundles match the files they were built from${ESB_DIR:+ (rebuild: $REBUILD)}"
   # `--smoke` checks dist freshness but never rebuilds it: a smoke check must not
   # change the tree it is checking. The rebuild is opt-in and costs under a
   # second when esbuild is present.

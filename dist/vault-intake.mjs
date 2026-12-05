@@ -965,8 +965,13 @@ function fileExists(p) {
 }
 async function main(argv2) {
   const cmd2 = argv2[0];
+  if (cmd2 === "-h" || cmd2 === "--help") {
+    process.stdout.write(`${USAGE_ALL}
+`);
+    return 0;
+  }
   if (cmd2 !== "init" && cmd2 !== "status") {
-    process.stderr.write(`usage: ${USAGE}
+    process.stderr.write(`${USAGE_ALL}
 `);
     return 2;
   }
@@ -979,20 +984,34 @@ async function main(argv2) {
     "dry-run": "flag",
     "no-format": "flag"
   } : { gog: "value", json: "flag" };
-  const opts = parseArgs(argv2.slice(1), spec, USAGE);
+  const usage = cmd2 === "init" ? USAGE_INIT : USAGE_STATUS;
+  if (cmd2 === "status") {
+    const other = argv2.slice(1).map((a) => a.replace(/=.*$/, "")).find((a) => INIT_ONLY.has(a));
+    if (other) {
+      process.stderr.write(`usage: ${usage}
+error: ${other} belongs to init
+`);
+      return 2;
+    }
+  }
+  const opts = parseArgs(argv2.slice(1), spec, usage);
   if (opts._.length) {
-    process.stderr.write(`usage: ${USAGE}
+    process.stderr.write(`usage: ${usage}
 error: unrecognized arguments: ${opts._.join(" ")}
 `);
     return 2;
   }
   return cmd2 === "init" ? cmdInit(opts) : cmdStatus(opts);
 }
-var USAGE;
+var USAGE_INIT, USAGE_STATUS, USAGE_ALL, INIT_ONLY;
 var init_vault_sheet = __esm({
   async "extensions/vault-intake/vault-sheet.mjs"() {
     init_lib();
-    USAGE = "vault-sheet.mjs [init|status] [--from-json FILE] [--agent-name NAME] [--new] [--gog gog] [--dry-run] [--json] [--no-format]";
+    USAGE_INIT = "vault-sheet.mjs init [--from-json FILE] [--agent-name NAME] [--new] [--gog gog] [--dry-run] [--json] [--no-format]";
+    USAGE_STATUS = "vault-sheet.mjs status [--gog gog] [--json]";
+    USAGE_ALL = `usage: ${USAGE_INIT}
+usage: ${USAGE_STATUS}`;
+    INIT_ONLY = /* @__PURE__ */ new Set(["--from-json", "--agent-name", "--new", "--dry-run", "--no-format"]);
     process.exitCode = await main(process.argv.slice(2));
   }
 });
@@ -1016,16 +1035,16 @@ async function main2(argv2) {
       "agent-name": "value",
       json: "flag"
     },
-    USAGE2
+    USAGE
   );
   if (opts._.length) {
-    process.stderr.write(`usage: ${USAGE2}
+    process.stderr.write(`usage: ${USAGE}
 error: unrecognized arguments: ${opts._.join(" ")}
 `);
     return 2;
   }
   if (opts.format && !["tsv", "csv", "xlsx"].includes(opts.format)) {
-    process.stderr.write(`usage: ${USAGE2}
+    process.stderr.write(`usage: ${USAGE}
 error: argument --format: invalid choice: '${opts.format}'
 `);
     return 2;
@@ -1120,11 +1139,11 @@ error: argument --format: invalid choice: '${opts.format}'
   if (notes.length) console.log("note social=" + notes.join(","));
   return 0;
 }
-var USAGE2;
+var USAGE;
 var init_vault_form = __esm({
   async "extensions/vault-intake/vault-form.mjs"() {
     init_lib();
-    USAGE2 = "vault-form.mjs [--from-json FILE] [--format tsv|csv|xlsx] [--out PATH] [--vault-cli CMD] [--agent-name NAME] [--json]";
+    USAGE = "vault-form.mjs [--from-json FILE] [--format tsv|csv|xlsx] [--out PATH] [--vault-cli CMD] [--agent-name NAME] [--json]";
     process.exitCode = await main2(process.argv.slice(2));
   }
 });
@@ -1319,17 +1338,17 @@ async function main3(argv2) {
       "drop-sheet": "flag",
       "dry-run": "flag"
     },
-    USAGE3
+    USAGE2
   );
   if (opts._.length) {
-    process.stderr.write(`usage: ${USAGE3}
+    process.stderr.write(`usage: ${USAGE2}
 error: unrecognized arguments: ${opts._.join(" ")}
 `);
     return 2;
   }
   const sourceArg = opts.source || "auto";
   if (!["auto", "sheet", "file"].includes(sourceArg)) {
-    process.stderr.write(`usage: ${USAGE3}
+    process.stderr.write(`usage: ${USAGE2}
 error: argument --source: invalid choice: '${sourceArg}'
 `);
     return 2;
@@ -1411,11 +1430,11 @@ error: argument --source: invalid choice: '${sourceArg}'
   }
   return 0;
 }
-var USAGE3, VAULT;
+var USAGE2, VAULT;
 var init_intake_all = __esm({
   async "extensions/vault-intake/intake-all.mjs"() {
     init_lib();
-    USAGE3 = "intake-all.mjs [--source auto|sheet|file] [--file PATH] [--sheet-id ID] [--range RANGE] [--gog gog] [--attachments-dir DIR] [--delete-sheet] [--drop-sheet] [--dry-run]";
+    USAGE2 = "intake-all.mjs [--source auto|sheet|file] [--file PATH] [--sheet-id ID] [--range RANGE] [--gog gog] [--attachments-dir DIR] [--delete-sheet] [--drop-sheet] [--dry-run]";
     VAULT = process.env.PICKLE_ULTRA_VAULT || path3.join(REPO, "agent-vault", "vault.py");
     process.exitCode = await main3(process.argv.slice(2));
   }
@@ -1694,7 +1713,7 @@ process.exit(2);
 var argv = process.argv.slice(2);
 var cmd = argv[0] || "";
 var rest = argv.slice(1);
-var USAGE4 = `usage: vault-intake.mjs <command> [args...]
+var USAGE3 = `usage: vault-intake.mjs <command> [args...]
 
   sheet  init|status   build / inspect the private intake sheet
       [--from-json FILE] [--agent-name NAME] [--new] [--gog CMD] [--dry-run] [--json] [--no-format]
@@ -1706,7 +1725,7 @@ var USAGE4 = `usage: vault-intake.mjs <command> [args...]
       [--keep] [--verbose]
 `;
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
-  process.stdout.write(USAGE4);
+  process.stdout.write(USAGE3);
 } else if (cmd === "sheet" || cmd === "form" || cmd === "intake" || cmd === "selftest") {
   process.argv = [process.argv[0], process.argv[1], ...rest];
   if (cmd === "sheet") await init_vault_sheet().then(() => vault_sheet_exports);
@@ -1714,7 +1733,7 @@ if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
   else if (cmd === "intake") await init_intake_all().then(() => intake_all_exports);
   else await init_selftest_intake().then(() => selftest_intake_exports);
 } else {
-  process.stderr.write(USAGE4 + `
+  process.stderr.write(USAGE3 + `
 error: unknown command: ${cmd}
 `);
   process.exitCode = 2;
