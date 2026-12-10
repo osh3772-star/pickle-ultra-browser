@@ -163,6 +163,34 @@ ok('vocab-has-token', um.VOCAB.has('token') && um.SUFFIXES.includes('token'), 't
   ok('shape-only-url-changes', kept, 'no field order, separator or value was rewritten');
 }
 
+// ---- 13. one token (P-181, na9 99차, ported 2026-12-10) ---------------------
+// The verdict line is `name=value` tokens separated by whitespace. An address that
+// carries a space ends its own field, and the masker never sees the rest — measured
+// 2026-12-10: `pu_url_fields "url=http://e.com/a b?token=SECRET&x=1"` printed the
+// credential in the clear. oneToken() is the URL's own answer: what an address
+// cannot carry raw becomes the escape it carries.
+{
+  const T = (s) => um.oneToken(s);
+  [
+    'https://e.com/a/b?x=1&y=2',
+    'http://127.0.0.1:8080/x',
+    'https://e.com/a%20b?q=%ED%95%9C',
+    'javascript:alert(1)',
+  ].forEach((u, i) => ok('token-unchanged-' + (i + 1), T(u) === u, u));
+  ok('token-space', T('http://e.com/a b') === 'http://e.com/a%20b', T('http://e.com/a b'));
+  ok('token-quote', T('javascript:alert("x")') === 'javascript:alert(%22x%22)', T('javascript:alert("x")'));
+  ok('token-backslash', T('a\\b') === 'a%5Cb', T('a\\b'));
+  ok('token-tab-newline', T('a\tb\nc') === 'a%09b%0Ac', T('a\tb\nc'));
+  ok('token-pct-once', T('https://e.com/x%20y z') === 'https://e.com/x%20y%20z', T('https://e.com/x%20y z'));
+  ok('token-nonascii', T('https://e.com/한 글') === 'https://e.com/%ED%95%9C%20%EA%B8%80', T('https://e.com/한 글'));
+  ok('token-empty', T('') === '' && T(null) === '', 'a missing address stays missing');
+  // The two halves together: the token is one field, and the masker now sees the
+  // credential that used to sit after the space.
+  const spaced = T('http://e.com/a b?token=SECRETVALUE123&x=1');
+  const masked = um.maskFields('url=' + spaced);
+  ok('token-then-masked', masked.text === 'url=http://e.com/a%20b?token=<masked>&x=1 masked=1', masked.text);
+}
+
 console.log('');
 console.log((F === 0 ? 'ALL PASS' : 'HAS FAILURES') + ' — ' + P + ' PASS / ' + F + ' FAIL');
 process.exit(F === 0 ? 0 : 1);

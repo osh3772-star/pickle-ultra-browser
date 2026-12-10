@@ -59,7 +59,7 @@ proc_gate() { # $1 = suite that is about to run
   return 0
 }
 
-ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit diststamp runnerjson"
+ALL="detect routecache chain bootstrap guard leak features selftest doctor intake-file intake sheetdrop detectfail vaultlogin planguard startup doctorprobe snapfold resend axhash pdf portcases check portlive typelive keepalive startlock doctorprocs selname httpstatus opendiff argguard planschema suiteregistry skillschema configschema urlmask runnergate nlroute helpexit diststamp runnerjson heredoc"
 # `--list` (68차, 2026-12-06): the one place the names are kept, printed the way a
 # caller wants them — one per line, in run order. `--json` (first argument, na9
 # 65차 P-139) prints the same numbers as one object on the last line.
@@ -133,6 +133,11 @@ run_suite() { # name -> prints "SUITE name PASS=n FAIL=n SKIP=n rc= ms="
     # per-suite numbers — `--list`, the summary counters and the `--json` line —
     # over stubs of every shape a suite prints. No node, no Chrome.
     runnerjson) out=$(bash "$HERE/test-runner-json.sh" 2>&1); rc=$? ;;
+    # (na9 42차 2026-12-09, ported 2026-12-10): a comment inside a script bash
+    # expands is not a command — no backtick in the body of an unquoted
+    # here-document in the shell entry points (bin/run.sh's MARKJS body was
+    # running six of its own comment lines).
+    heredoc)   out=$(bash "$HERE/test-heredoc.sh" 2>&1); rc=$? ;;
     # The judgement gate (2026-12-03): skill -> model plan -> chain, with a local
     # fake model and stub executor, so no key and no Chrome are involved.
     nlroute)   out=$(bash "$HERE/test-nl-route.sh" 2>&1); rc=$? ;;

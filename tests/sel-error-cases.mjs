@@ -53,8 +53,8 @@ check(!!branch, 'shell:failure-branch', 'the mutating-action branch was found');
 const b = branch ? branch[1] : '';
 check(/"\$RC" -ne 124/.test(b), 'shell:timeout-excluded', 'rc=124 keeps F-TIMEOUT and is not called a typo');
 check(/grep -q 'invalid_selector'/.test(b), 'shell:greps-name', 'reads the name off the client stderr');
-check(/result_line "\$ACT" fail F-SELECTOR 0 none "url=\$URL reason=invalid_selector"/.test(b), 'shell:verdict-line',
-  'F-SELECTOR reason=invalid_selector');
+check(/result_line "\$ACT" fail F-SELECTOR 0 none "url=\$URLT? reason=invalid_selector"/.test(b), 'shell:verdict-line',
+  'F-SELECTOR reason=invalid_selector (na9 99차 P-181: the caller\'s address is printed as ONE token, URLT)');
 check(/sel-error\.mjs" --note/.test(b), 'shell:sentence-from-module', 'the sentence is not a second copy');
 
 // ---- 4. the sentence ---------------------------------------------------------

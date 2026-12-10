@@ -109,5 +109,34 @@ const lone = (s) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\
   eq('note:inconsistent-cut', valueNote({ len: 5, cut: 1, typed: 5, short: 0 }), '');
 }
 
+// ---- 9. the print is one line and one pair of quotes (P-174, na9 94·41차) ---
+// The value is the page's, so it may carry a newline, a quote or a field name.
+// Measured 2026-12-10: `value="Hello` \n `World"` split one verdict into two
+// lines, and a value with `"` ended at its first quote. Both are impossible now;
+// the escapes are the two a reader undoes, and everything else is byte-identical.
+{
+  eq('one-line:newline', capValue('Hello\nWorld', 'Hello\nWorld').value, 'Hello World');
+  eq('one-line:crlf', capValue('a\r\nb', 'a').value, 'a  b');
+  eq('one-line:esc', capValue('a\u001b[31mb', 'a').value, 'a [31mb');
+  eq('one-line:u2028', capValue('abc\u2028def', 'abc').value, 'abc def');
+  eq('one-line:u2029', capValue('abc\u2029def', 'abc').value, 'abc def');
+  eq('one-line:quote', capValue('Say "hi"', 'Say "hi"').value, 'Say \\"hi\\"');
+  eq('one-line:backslash', capValue('a\\b', 'a\\b').value, 'a\\\\b');
+  eq('one-line:hostile', capValue('x" disabled=1 value_len=99', 'x').value, 'x\\" disabled=1 value_len=99');
+  eq('one-line:plain-untouched', capValue('plain value', 'plain value').value, 'plain value');
+  // The length fields count the FIELD, never the wider print.
+  const h = capValue('x" disabled=1', 'x" disabled=1');
+  eq('one-line:len-field', h.len, 13);
+  // After the cut: 80 units of the value, then the escaping (so it may be wider
+  // than 80 units on the line — `value_len=` is the number to trust).
+  const c = capValue('"'.repeat(90), '"' * 1);
+  eq('one-line:cut-still-80', c.value.length, 160);
+  eq('one-line:cut-len', c.len, 90);
+  eq('one-line:cut-flag', c.cut, 1);
+  // The page copy answers the same way as the module (one source, pasted).
+  const page = new Function(pageScript() + '\nreturn { val: __puVal };')();
+  eq('one-line:page-same', page.val('a\u2028b"c', 'a').value, capValue('a\u2028b"c', 'a').value);
+}
+
 console.log('\nvalue-cases: ' + P + ' PASS / ' + F + ' FAIL');
 process.exit(F === 0 ? 0 : 1);

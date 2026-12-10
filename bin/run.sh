@@ -666,8 +666,8 @@ $CSSPATHFN
     const __paths = __res.paths;
     // The listing's own count, and whether it stopped at the cap (P-46,
     // 2026-11-30): the fields are bin/refs-line.mjs (one rule, and the cases run
-    // it). A listing that was CUT says so (`truncated=1 refs_cap=300`), because
-    // `refs=300` otherwise reads as "this page has 300 elements".
+    // it). A listing that was CUT says so ('truncated=1 refs_cap=300'), because
+    // 'refs=300' otherwise reads as "this page has 300 elements".
     // P-58 (na9 17차, 2026-12-01): the same module owns the two facts about
     // sel= (sel_dup= an id used twice, sel_cut= a path stopped at the depth cap)
     // and the not_shown= the listing counted, so the line and the sentence
@@ -678,11 +678,11 @@ $CSSPATHFN
     console.log('%%REFS%% ' + __rl.refsFields(__el));
     // P-49 (2026-11-30): the name's width and the facts measured about the same
     // element are bin/mark-line.mjs (one rule, and the cases run it). A name that
-    // was cut says `text_len=… text_cut=1`, and `type=`/`value_len=`/`checked=`/
-    // `disabled=` come from the listing instead of being measured and dropped.
+    // was cut says 'text_len=… text_cut=1', and 'type='/'value_len='/'checked='/
+    // 'disabled=' come from the listing instead of being measured and dropped.
     // A field's VALUE is never printed — only whether it holds one and how long.
-    // P-52 (na9 16차, 2026-12-01): `href=` moved into the module for the same
-    // reason — a link target cut at 300 says `href_len=` instead of passing a
+    // P-52 (na9 16차, 2026-12-01): 'href=' moved into the module for the same
+    // reason — a link target cut at 300 says 'href_len=' instead of passing a
     // prefix off as the whole address.
     const __ml = await import($(jstr "file://$HERE/mark-line.mjs"));
     for (const it of (__el.elements || [])) {
@@ -762,9 +762,13 @@ EOF
     FINALURL=$(python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get("url") or "")
 except Exception: print("")' "$PROBE")
+    # P-181 (na9 99차, ported 2026-12-10): the page's address is ONE token on the line
+    # — a space in it used to end `url=` and hand the rest to the reader as a nameless
+    # token the masker never saw. An address without whitespace is byte-identical.
+    FINALURLT=$(pu_url_token "$FINALURL")
     case "$FINALURL" in
       chrome-error:*) [ "${PU_DEBUG:-}" = 1 ] && cat "$OUT" >&2
-        result_line "$MODE" fail F-NET 0 none "url=$FINALURL"; exit 1 ;;
+        result_line "$MODE" fail F-NET 0 none "url=$FINALURLT"; exit 1 ;;
     esac
   fi
 
@@ -850,7 +854,7 @@ except Exception: print("")')
     fi
     echo "run.sh: --diff 는 목록(%%MARK%%)을 내지 않는다 — 다음 동작에 쓸 ref 는 open 으로 새로 받아라" >&2
   fi
-  result_line "$MODE" ok - "$CHARS" none "${FINALURL:+url=$FINALURL}$RLANDED${HTTPF}${DIFFF:+ $DIFFF}${REFSLINE:+ $REFSLINE}"
+  result_line "$MODE" ok - "$CHARS" none "${FINALURLT:+url=$FINALURLT}$RLANDED${HTTPF}${DIFFF:+ $DIFFF}${REFSLINE:+ $REFSLINE}"
   exit 0
 fi
 
@@ -858,7 +862,7 @@ fi
 case "${1:-}" in
   click|type|scroll|shot|extract|check)
     ACT=$1; shift
-    need_arg "$ACT" 'URL' "run.sh $ACT <url> ..." "${1:-}"; URL=$1; shift
+    need_arg "$ACT" 'URL' "run.sh $ACT <url> ..." "${1:-}"; URL=$1; URLT=$(pu_url_token "$URL"); shift
     arm_idle
     URLJSON=$(jstr "$URL")
     PROBE=$(mktemp "$TMPDIR/probe-XXXXXX.json")
@@ -1166,18 +1170,19 @@ EOF
       if [ "$RC" -ne 124 ] && printf '%s' "${CLIENT_ERR:-}" | grep -q 'invalid_selector'; then
         SELNOTE=$(node "$HERE/sel-error.mjs" --note 2>/dev/null || true)
         [ -n "$SELNOTE" ] && echo "run.sh: $SELNOTE" >&2
-        result_line "$ACT" fail F-SELECTOR 0 none "url=$URL reason=invalid_selector"
+        result_line "$ACT" fail F-SELECTOR 0 none "url=$URLT reason=invalid_selector"
         exit 1
       fi
       CODE=F-NET; [ $RC -eq 124 ] && CODE=F-TIMEOUT
       head -20 "$RAW" >&2
       [ -n "${OUTCOME_UNKNOWN:-}" ] && echo "run.sh: 이 액션은 실행됐을 수 있다 (outcome_unknown) — 다시 보내지 않았다. 페이지를 읽어 사실을 확인하라" >&2
-      result_line "$ACT" fail "$CODE" 0 none "url=$URL$(resent_note)"
+      result_line "$ACT" fail "$CODE" 0 none "url=$URLT$(resent_note)"
       exit 1
     fi
     NCHARS=$(jget "$META" chars); [ -n "$NCHARS" ] || NCHARS=0
     FINALURL=$(jget "$META" url)
-    case "$FINALURL" in chrome-error:*) echo "run.sh: 브라우저 오류 페이지 (대상 없음/연결 실패)" >&2; result_line "$ACT" fail F-NET 0 none "url=$FINALURL"; exit 1 ;; esac
+    FINALURLT=$(pu_url_token "$FINALURL")
+    case "$FINALURL" in chrome-error:*) echo "run.sh: 브라우저 오류 페이지 (대상 없음/연결 실패)" >&2; result_line "$ACT" fail F-NET 0 none "url=$FINALURLT"; exit 1 ;; esac
     MISSING=$(jget "$META" missing)
     REFUSED=$(jget "$META" refused)
     if [ -s "$PROBE" ]; then
@@ -1190,7 +1195,7 @@ EOF
     [ "$CODE" = "F-EMPTY" ] && CODE=-
     if [ -n "$REFUSED" ]; then
       echo "run.sh: 비밀번호 필드는 이 빌드가 채우지 않는다 — 내장 브라우저 + vault 몫" >&2
-      result_line "$ACT" fail F-AUTH "$NCHARS" builtin-browser-vault "url=$FINALURL"
+      result_line "$ACT" fail F-AUTH "$NCHARS" builtin-browser-vault "url=$FINALURLT"
       exit 1
     fi
     # A field that cannot take text is a refusal that NAMES itself (P-51, na9 16차
@@ -1204,15 +1209,15 @@ EOF
       NOTEDITNOTE=$(jget "$META" notEditableNote)
       if [ -n "$NOTEDITNOTE" ]; then echo "run.sh: $NOTEDITNOTE" >&2
       else echo "run.sh: 입력할 수 없는 필드 ($NOTEDIT)" >&2; fi
-      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURL not_editable=$NOTEDIT${NOTEDITWHY:+ why=$NOTEDITWHY}"
+      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURLT not_editable=$NOTEDIT${NOTEDITWHY:+ why=$NOTEDITWHY}"
       exit 1
     fi
     if [ "$CODE" != "-" ]; then
-      result_line "$ACT" fail "$CODE" "$NCHARS" "$(next_for_code "$CODE")" "url=$FINALURL"
+      result_line "$ACT" fail "$CODE" "$NCHARS" "$(next_for_code "$CODE")" "url=$FINALURLT"
       exit 1
     fi
     if [ -n "$MISSING" ]; then
-      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURL"
+      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURLT"
       exit 1
     fi
     # check: a refusal or a press that did not land the state is a failure that
@@ -1230,7 +1235,7 @@ EOF
           *) CKCODE=F-CHECK ;;
         esac
         echo "run.sh: check — $CKREF: 페이지가 요청한 상태를 쥐고 있지 않다 ($CKREF, kind=$(jget "$META" ckKind) was=$(jget "$META" ckWas))" >&2
-        result_line "$ACT" fail "$CKCODE" "$NCHARS" none "url=$FINALURL $CKLN"
+        result_line "$ACT" fail "$CKCODE" "$NCHARS" none "url=$FINALURLT $CKLN"
         exit 1
       fi
     fi
@@ -1260,7 +1265,7 @@ EOF
         echo "$(pu_url_value "$FINALURL") (chars=$NCHARS) value=\"$(jget "$META" value)\"$(type_value_fields "$META")" ;;
       shot)
         BYTES=$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0)' "$OUTPNG")
-        if [ "${BYTES:-0}" -le 0 ]; then result_line "$ACT" fail F-EMPTY 0 none "url=$FINALURL path=$OUTPNG"; exit 1; fi
+        if [ "${BYTES:-0}" -le 0 ]; then result_line "$ACT" fail F-EMPTY 0 none "url=$FINALURLT path=$OUTPNG"; exit 1; fi
         echo "$OUTPNG ($BYTES bytes)" ;;
       check)
         # What the page holds, in one human line; the `key=value` fields are added
@@ -1272,7 +1277,7 @@ EOF
     DIALOGF=$(jget "$META" dialog)
     DLS=""
     [ -n "$DIALOGF" ] && DLS=" dialog=$DIALOGF dialog_action=dismiss dialog_n=$(jget "$META" dialogN)"
-    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURL$ALANDED$DLS${EXF:+ $EXF}${SCF:+ $SCF}${CKLN:+ $CKLN}"
+    result_line "$ACT" ok - "$NCHARS" none "url=$FINALURLT$ALANDED$DLS${EXF:+ $EXF}${SCF:+ $SCF}${CKLN:+ $CKLN}"
     exit 0 ;;
 esac
 
@@ -1307,7 +1312,7 @@ if [ "${1:-}" = "pdf" ]; then
     esac
   done
   if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set -- ; fi
-  need_arg pdf 'URL' 'run.sh pdf <url> <out.pdf> [옵션]' "${1:-}"; URL=$1
+  need_arg pdf 'URL' 'run.sh pdf <url> <out.pdf> [옵션]' "${1:-}"; URL=$1; URLT=$(pu_url_token "$URL")
   need_arg pdf 'out.pdf' 'run.sh pdf <url> <out.pdf>' "${2:-}"; OUTPDF=$2
   case "$OUTPDF" in /*) ;; *) OUTPDF="$PWD/$OUTPDF" ;; esac
   PDFDIR=$(dirname "$OUTPDF")
@@ -1406,11 +1411,11 @@ EOF
     echo "run.sh: PDF를 만들지 못했다 (rc=$PRC bytes=$PDFBYTES)${PERRO:+ — $PERRO}" >&2
     PDFCODE=F-EMPTY
     case "$PERRO" in *pdf_nav_failed*) PDFCODE=F-NET ;; esac
-    result_line pdf fail "$PDFCODE" 0 none "url=$URL pdf=0 path=$(basename "$OUTPDF") rc=$PRC"
+    result_line pdf fail "$PDFCODE" 0 none "url=$URLT pdf=0 path=$(basename "$OUTPDF") rc=$PRC"
     exit 1
   fi
   echo "PDF $(basename "$OUTPDF") ($PDFBYTES bytes${PDFPAGES:+, pages=$PDFPAGES}) paper=$PAPER$([ "$LAND" = 1 ] && echo ' landscape=1')$([ "$BG" = 0 ] && echo ' background=0')${MARGIN:+ margin_mm=$MARGIN}${SCALE:+ scale=$SCALE}"
-  result_line pdf ok - 0 none "url=$URL pdf=$PDFBYTES path=$(basename "$OUTPDF") paper=$PAPER$([ "$LAND" = 1 ] && echo ' landscape=1')$([ "$BG" = 0 ] && echo ' background=0')${PDFPAGES:+ pages=$PDFPAGES}${MARGIN:+ margin_mm=$MARGIN}"
+  result_line pdf ok - 0 none "url=$URLT pdf=$PDFBYTES path=$(basename "$OUTPDF") paper=$PAPER$([ "$LAND" = 1 ] && echo ' landscape=1')$([ "$BG" = 0 ] && echo ' background=0')${PDFPAGES:+ pages=$PDFPAGES}${MARGIN:+ margin_mm=$MARGIN}"
   exit 0
 fi
 

@@ -31,6 +31,36 @@ import { readFileSync } from 'node:fs';
 // behind an opt-in would break every caller. What was wrong was the silence, not
 // the printing. Secret fields never reach here at all — `type` refuses password,
 // card and PIN fields before typing (F-AUTH / refused=password_field).
+//
+// The print cannot leave its own line (na9 94차 P-174 + 41차, ported 2026-12-10).
+// `value="…"` holds the value the FIELD answers with — a page handler may rewrite
+// it after the insert, and a `<textarea>` keeps the newlines it was given — and it
+// used to be copied between the quotes as-is. Measured on this tree 2026-12-10:
+//
+//   sent "Hello\nWorld" into a <textarea>
+//     http://…/form (chars=53) value="Hello
+//     World" value_len=11 typed_len=11        ← one verdict, two lines
+//   sent `Say "hi" now`
+//     … value="Say "hi" now" …                ← `value="Say "` to every [^"]* reader
+//   a page handler wrote  x" disabled=1 value_len=99 checked=1 typed_len=0 x="
+//     … value="x" disabled=1 value_len=99 …   ← the page stating this module's fields
+//
+// The line is the whole answer for `type`, so the value may not split it, may not
+// end at its own first quote, and may not state a field this module owns. Two
+// rules, both applied AFTER the 80-unit cut (so `value_len=` and `value_cut=1`
+// still count the field, never the print):
+//   * a control character (C0, DEL, C1) becomes one space — 1:1, so the printed
+//     width is the field's width unless something was escaped. U+2028/U+2029 fold
+//     with them (na9 41차): they are not C0, but a reader that treats them as a
+//     line break (Python's str.splitlines, JSON readers, some terminals) showed a
+//     two-line verdict again;
+//   * `\` and `"` are escaped as `\\` and `\"` — the two characters a reader undoes.
+// A value with no control character, backslash or quote is printed byte-for-byte
+// as it always was. The escaping can make the print wider than 80 units, which is
+// why `value_len=` stays the number to trust.
+//
+// This same source runs inside the page (`pageScript` pastes `capValueAt`), so the
+// five readbacks and this rule cannot answer differently.
 
 export const VALUE_CAP = 80;
 
@@ -51,6 +81,15 @@ export function capValueAt(v, sent, cap) {
     if (/[\uD800-\uDBFF]$/.test(shown)) shown = shown.slice(0, n - 1);
     cut = 1;
   }
+  // One line, one pair of quotes (P-174): a control character becomes one space
+  // (1:1, so the width is unchanged), U+2028/U+2029 with them (na9 41차 — they are
+  // not C0, but a reader that calls them a line break split the verdict), and the
+  // two characters a reader undoes are escaped. Done after the cut, so len/cut
+  // keep counting the field's value.
+  shown = shown
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
   // `.length` of the value vs `.length` of what was sent: both are UTF-16 units,
   // which is what `maxlength` counts.
   const short = s.length < t.length ? 1 : 0;

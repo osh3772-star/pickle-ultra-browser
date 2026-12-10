@@ -136,7 +136,36 @@ console.log(JSON.stringify({ extra: __EXTRA__, missing: __MISSING__ }));
   check(e.notEditable === 'input:checkbox' && e.notEditableWhy === 'not_a_text_field', 'checkbox:token', String(e.notEditable));
 }
 
-// ---- 7. wiring ---------------------------------------------------------------
+// ---- 7. the value the page answers with cannot leave its own line (P-174) ----
+// The `type)` line is the whole answer for the command, so a value that carries a
+// newline, a quote or a field name may not split it or end at its first quote.
+// Measured in this tree 2026-12-10: `value="Hello` / `World"` was two lines.
+{
+  const sent = 'Hello\nWorld';
+  const r = run('text', 0, sent);
+  const e = (r.got && r.got.extra) || {};
+  check(e.value === 'Hello World', 'hostile:newline', JSON.stringify(e.value) || r.err);
+  check(typeof e.value === 'string' && e.value.indexOf('\n') < 0, 'hostile:one-line', 'no newline in the print');
+  check(e.valueLen === 11, 'hostile:value_len', 'valueLen=' + e.valueLen);
+}
+{
+  const sent = 'Say "hi" now';
+  const r = run('text', 0, sent);
+  const e = (r.got && r.got.extra) || {};
+  check(e.value === 'Say \\"hi\\" now', 'hostile:quote', JSON.stringify(e.value) || r.err);
+  check(e.valueLen === 12, 'hostile:quote-len', 'valueLen=' + e.valueLen);
+}
+{
+  // A page that rewrites its own field to state this module's fields gets its
+  // words printed as one escaped value, not as measurements.
+  const sent = 'x" disabled=1 value_len=99';
+  const r = run('text', 0, sent);
+  const e = (r.got && r.got.extra) || {};
+  check(e.value === 'x\\" disabled=1 value_len=99', 'hostile:fields-stay-words', JSON.stringify(e.value) || r.err);
+  check(e.valueLen === 26 && e.typedLen === 26, 'hostile:fields-len', 'len=' + e.valueLen + ' typed=' + e.typedLen);
+}
+
+// ---- 7b. wiring --------------------------------------------------------------
 {
   check(!/slice\(0, 80\)/.test(block), 'wire:no-inline-slice', /slice\(0, 80\)/.test(block) ? 'still cuts by hand' : 'the module owns the cap');
   check(/\$\{VALUEJS\}/.test(block), 'wire:injected', 'block takes the page binding from the module');

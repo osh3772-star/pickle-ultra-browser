@@ -94,6 +94,23 @@ if grep -qF '| pu_url_lines' "$src"; then ok wire-batch-urls "batch-urls re-prin
 RAW="$(grep -nE 'echo .*url=\$(URL|FINALURL)' "$src" | grep -v 'pu_url_' | grep -v 'result_line' | wc -l | tr -d ' ')"
 [ "${RAW:-0}" -eq 0 ] && ok raw-sites "no echo prints url= outside the mask" || no raw-sites "${RAW} echo site(s) still print url= directly"
 
+# ---- 4. one token before the mask (P-181, na9 99차, ported 2026-12-10) -------
+# A space inside the address ended its field, so the masker never saw what came
+# after it. The shell entry is pu_url_token (bin/url-mask.mjs oneToken):
+[ "$(pu_url_token 'http://e.com/a b')" = 'http://e.com/a%20b' ] && ok helper-token "pu_url_token prints a spaced address as one token" || no helper-token "$(pu_url_token 'http://e.com/a b')"
+[ "$(pu_url_token 'https://e.com/a?x=1')" = 'https://e.com/a?x=1' ] && ok helper-token-clean "an ordinary address is byte-identical" || no helper-token-clean "$(pu_url_token 'https://e.com/a?x=1')"
+SPACED="url=$(pu_url_token 'http://e.com/a b?token=SECRETVALUE123&x=1')"
+case "$(pu_url_fields "$SPACED")" in
+  'url=http://e.com/a%20b?token=<masked>&x=1 masked=1') ok helper-token-masked "one token, then the masker sees the credential after the space" ;;
+  *) no helper-token-masked "$(pu_url_fields "$SPACED")" ;;
+esac
+# Every verdict-line URL field is built from the token form — counted, so a new
+# site cannot print `url=$FINALURL` again.
+TOK="$(grep -c 'url=\$FINALURLT\|url=\$URLT' "$src" 2>/dev/null || true)"
+case "${TOK:-0}" in ''|0|*[!0-9]*) no wire-token "no url= field is built from the token form" ;; *)
+  [ "${TOK}" -ge 14 ] && ok wire-token "${TOK} url= fields take the token form" || no wire-token "only ${TOK} url= fields use pu_url_token" ;; esac
+if grep -q 'pu_url_token' "$TREE/bin/pu-config.sh"; then ok wire-token-helper "pu-config.sh owns pu_url_token"; else no wire-token-helper "pu_url_token is not in pu-config.sh"; fi
+
 # ---- 4. this suite is registered -------------------------------------------
 case "$(cat "$TREE/tests/run-tests.sh")" in
   *urlmask*) ok suite-registered "run-tests.sh knows urlmask" ;;

@@ -127,12 +127,48 @@ export function maskFields(text) {
   return { text: total > 0 ? out + ' masked=' + total : out, masked: total };
 }
 
+// oneToken(raw) -> the address as ONE `name=value` token (na9 99차 P-181, ported
+// 2026-12-10)
+//
+// A verdict line is read as `name=value` pairs separated by whitespace, so a
+// space, tab or newline inside the page's address ends the field. Measured on
+// this tree at the masking entry point (2026-12-10):
+//
+//   pu_url_fields "url=http://e.com/a b?token=SECRETVALUE123&x=1"
+//     → url=http://e.com/a b?token=SECRETVALUE123&x=1     (masked=0)
+//
+// — the caller read `url=http://e.com/a` (a page that never loaded) and the rest
+// arrived as a nameless token IN THE CLEAR, because the masker had already run
+// over the part before the space. The rule here is the URL's own: a byte a URL
+// cannot carry raw (whitespace, `"`, `\`, C0/DEL/C1, non-ASCII) is printed as the
+// percent-escape it carries, `%` is left alone (an address that already says
+// `%20` is not encoded twice), and nothing else changes — so an ordinary address
+// is byte-for-byte what it was. This is the same answer as mark-line.mjs
+// hrefToken for the same string; tests/mark-line-cases cross-checks the two.
+const PCT = (c) => {
+  try { return encodeURIComponent(c); } catch (e) { return '%EF%BF%BD'; }
+};
+const HEX2 = (n) => '%' + n.toString(16).toUpperCase().padStart(2, '0');
+export function oneToken(raw) {
+  const s = raw == null ? '' : String(raw);
+  if (!s) return s;
+  let changed = false;
+  const out = Array.from(s, (c) => {
+    const n = c.charCodeAt(0);
+    if (n >= 0x21 && n <= 0x7e && c !== '"' && c !== '\\') return c;
+    changed = true;
+    return n > 0x7e ? PCT(c) : HEX2(n);
+  }).join('');
+  return changed ? out : s;
+}
+
 // ---------------------------------------------------------------- CLI
 // node bin/url-mask.mjs --url <u>      masked URL only
 // node bin/url-mask.mjs --count <u>    how many values would be hidden
 // node bin/url-mask.mjs --fields       stdin -> masked line tail (bin/pu-config.sh pu_url_fields)
 // node bin/url-mask.mjs --lines        stdin -> each line masked on its own (pu_url_lines)
 // node bin/url-mask.mjs --names <name> 0|1  (does this query name count as a credential?)
+// node bin/url-mask.mjs --token        stdin -> the address as one token (pu_url_token)
 const __self = (() => {
   try { return pathToFileURL(process.argv[1]).href; } catch (_e) { return ''; }
 })();
@@ -145,6 +181,10 @@ if (__self && import.meta.url === __self) {
     process.stdout.write(String(maskUrl(val('--count')).masked));
   } else if (argv.includes('--names')) {
     process.stdout.write(sensitiveName(val('--names')) ? '1' : '0');
+  } else if (argv.includes('--token')) {
+    let buf = '';
+    process.stdin.on('data', (d) => { buf += d; });
+    process.stdin.on('end', () => { process.stdout.write(oneToken(buf.replace(/\n$/, ''))); });
   } else {
     const perLine = argv.includes('--lines');
     let buf = '';

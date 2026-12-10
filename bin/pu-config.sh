@@ -396,6 +396,24 @@ pu_url_value() { # a bare URL (a human line, no `url=` field) -> the masked URL
   out=$("$node" "$PU_BIN/url-mask.mjs" --url "$s" 2>/dev/null) || out=""
   printf '%s' "${out:-$s}"
 }
+pu_url_token() { # a URL that becomes a `url=` field -> ONE token (P-181, na9 99차)
+  # The verdict line is `name=value` tokens separated by whitespace, so a space in
+  # the page's address ended the field and the masker never saw the rest — measured
+  # 2026-12-10: pu_url_fields "url=http://e.com/a b?token=SECRET&x=1" printed the
+  # credential in the clear. The token form is the URL's own (percent-escape of what
+  # an address cannot carry raw; `%` untouched), so an ordinary address comes back
+  # byte-identical and every existing line is unchanged. The rule lives in
+  # bin/url-mask.mjs oneToken, beside the masker (one place for both).
+  local s="${1:-}" out node
+  [ -n "$s" ] || { printf '%s' "$s"; return 0; }
+  case "$s" in *' '*|*$'\t'*|*$'\n'*|*$'\r'*|*'"'*|*'\\'*) ;; *) printf '%s' "$s"; return 0 ;; esac
+  node="$(pu_node 2>/dev/null || true)"
+  [ -n "$node" ] || { printf '%s' "$s"; return 0; }
+  if out=$(printf '%s' "$s" | "$node" "$PU_BIN/url-mask.mjs" --token 2>/dev/null); then
+    [ -n "$out" ] && { printf '%s' "$out"; return 0; }
+  fi
+  printf '%s' "$s"
+}
 
 # --- the bundles in dist/ (na9 28차 P-131/P-133/P-135, ported 2026-12-05) ------
 # One table for the six programs the tree ships built: which bundle stands for

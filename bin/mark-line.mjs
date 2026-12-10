@@ -30,6 +30,38 @@
 // from an older build (or a page that measured nothing to say) — the old line is
 // byte-for-byte what it was. `href=` moves into hrefPrefix() for the same reason:
 // one place owns the width, and a link whose address fits prints the old bytes.
+//
+// The name cannot write fields (na9 94차 P-173, ported 2026-12-10). `text="…"`
+// holds a value the PAGE chose, and it used to be copied between the quotes as-is.
+// Measured on this tree (2026-12-10, `node bin/mark-line.mjs --item '…'`): a
+// button named `Add to cart" disabled=1 value_len=0 checked=0 x="` printed
+//
+//   … tag=button text="Add to cart" disabled=1 value_len=0 checked=0 x=""
+//
+// — the page had stated this control is disabled and holds a value, and a reader
+// that splits the line on spaces believes it. That is exactly the rule this
+// listing exists to deny: the page reports facts, the harness says what they mean
+// (P-34). So two characters are escaped inside the quotes, and a reader undoes
+// exactly those two: `\` → `\\`, `"` → `\"`. Control characters become one space
+// in the fold below, so a label cannot carry an ESC sequence into a caller's
+// terminal or a NUL into a log. The escape is applied AFTER the cut, so `text_len=`
+// and `text_cut=1` still count the name; a name with neither character prints
+// byte-for-byte as before.
+//
+// The link target cannot write fields either (na9 94차 P-175, ported 2026-12-10).
+// `href=` is printed unquoted, and its value is `el.href` — the page's own
+// serialised URL. An http(s) address percent-encodes space and `"`, but a scheme
+// with an OPAQUE path keeps them, so a page could state
+// `<a href='javascript:alert("x") text="Pay $1"'>` and this tree printed
+//
+//   … tag=a href=javascript:alert("x") text="Pay $1" text="Go"
+//
+// — a `text="` BEFORE the real one, so a reader taking the first match got the
+// page's words as the name. One rule fixes it, in this one place: the printed
+// target is the URL's own token form (hrefToken). `href_len=` still counts the
+// page's own length, and an ordinary https address is byte-for-byte unchanged.
+// bin/url-mask.mjs `oneToken` is the same rule for a verdict line's `url=`; the
+// two are cross-checked by tests/mark-line-cases.mjs (one string, one answer).
 
 // The width of the name in the listing. One number: the daemon keeps its own
 // wider cut (120) only so the payload stays small, and reports the TRUE length
@@ -43,7 +75,22 @@ const CANDIDATES = [
   ['value', 'valueLen'],
 ];
 
-const fold = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+const fold = (s) => String(s == null ? '' : s)
+  .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+// quotedName(text) -> what goes inside `text="…"` (P-173).
+// The name is folded (one line, no control character) and then exactly two
+// characters are escaped, the two a reader undoes:
+//   backslash → `\\`    double quote → `\"`
+// Nothing else changes, so a name without them prints as it always did.
+export function escapeName(s) {
+  return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+export function quotedName(s) {
+  return escapeName(fold(s));
+}
 
 // The width of a link target in the listing. The daemon cuts at the same number
 // in its page script and sends the TRUE length (hrefLen); this module owns what
@@ -58,6 +105,26 @@ const fold = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 // carry cut=) is named in the sentence to stderr.
 export const HREF_CAP = 300;
 
+// hrefToken(s) -> the target as the URL's own one-token form (P-175).
+// Percent-encoding is the URL's way to carry a byte that cannot stand raw, so the
+// value a caller copies still names the same target, and it is exactly one token:
+// no space to make a field, no `"` to close the name's quotes, no `\` for a
+// reader's unescape, no newline to end the line. `%` is NOT touched, because an
+// address that already holds `%20` must not become `%2520`. ASCII outside the
+// printable range and every non-ASCII character are UTF-8 percent-encoded, which
+// is how the URL would carry them.
+const pct = (c) => {
+  try { return encodeURIComponent(c); } catch (e) { return '%EF%BF%BD'; }
+};
+const HEX = (n) => '%' + n.toString(16).toUpperCase().padStart(2, '0');
+export function hrefToken(s) {
+  return Array.from(String(s == null ? '' : s), (c) => {
+    const n = c.charCodeAt(0);
+    if (n >= 0x21 && n <= 0x7e && c !== '"' && c !== '\\') return c;
+    return n > 0x7e ? pct(c) : HEX(n);
+  }).join('');
+}
+
 // hrefPrefix(item) -> '' or ' href=<value>[ href_len=<true length>]'
 //   href_len= is printed ONLY when the value was cut: a line for a link whose
 //   address fits is byte-for-byte what it was before this field existed.
@@ -67,7 +134,7 @@ export function hrefPrefix(item) {
   if (!href) return '';
   const measured = it.hrefLen;
   const len = Number.isFinite(measured) && measured >= 0 ? Math.max(Number(measured), href.length) : href.length;
-  return ' href=' + href + (len > href.length ? ' href_len=' + len : '');
+  return ' href=' + hrefToken(href) + (len > href.length ? ' href_len=' + len : '');
 }
 
 // markText(item, cap) -> { text, len, cut, from }
@@ -117,7 +184,7 @@ export function markFields(item, mark) {
 // no second copy of the truncation rule in run.sh.
 export function markLine(item, prefix) {
   const m = markText(item);
-  return String(prefix || '') + hrefPrefix(item) + ' text="' + m.text + '"' + markFields(item, m);
+  return String(prefix || '') + hrefPrefix(item) + ' text="' + escapeName(m.text) + '"' + markFields(item, m);
 }
 
 // A sentence for stderr, when the listing cut something and a reader would
