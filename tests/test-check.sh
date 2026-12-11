@@ -178,6 +178,26 @@ else
   no live-same-doc "rc=$RC line=$L"
 fi
 
+# 9. a box whose point another element owns (na9 48차, ported 2026-12-11). The
+#    press is refused and the cover is named; nothing is claimed as pressed, and
+#    the state is not reported as if the page had refused it. --force-click is
+#    the explicit way past it (the press then lands on the cover, so the state
+#    really did not change — and the line says clicks=1, not "not_changed" by
+#    accident).
+P="$BASE/point"
+OUT=$(ck "$P" '#cbcover'); RC=$?; L=$(line_of "$OUT")
+if [ "$RC" = 1 ] && printf '%s' "$L" | grep -q 'code=F-OCCLUDED' && printf '%s' "$L" | grep -q 'covering=button#cover' && printf '%s' "$L" | grep -q 'clicks=0'; then
+  ok live-occluded "a covered box is refused, named, and not pressed"
+else
+  no live-occluded "rc=$RC line=$L err=$(head -2 "$T/err.txt" | tr '\n' ' ')"
+fi
+OUT=$(ck "$P" '#cbcover' --force-click); RC=$?; L=$(line_of "$OUT")
+if [ "$RC" = 1 ] && ! printf '%s' "$L" | grep -q 'code=F-OCCLUDED' && printf '%s' "$L" | grep -q 'clicks=1'; then
+  ok live-occluded-force "--force-click presses the point anyway (clicks=1)"
+else
+  no live-occluded-force "rc=$RC line=$L"
+fi
+
 echo "test-check: PASS=$NP FAIL=$NF SKIP=$NS"
 [ "$NF" -eq 0 ] || exit 1
 exit 0

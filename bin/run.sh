@@ -28,12 +28,15 @@ run.sh <cmd>
                               판정 줄: 사이트가 오류로 답했을 때만 http=<n>
   open|read ... --compact     스냅샷 접기: 자식 텍스트 하나를 부모 줄로 (`role: text`)
   open|read ... --depth N     N단계까지만 (깊은 줄은 버리고 몇 줄을 버렸는지 헤더에)
-  click <url> <ref|css>       이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
+  click <url> <ref|css> [--force-click]   이동 후 클릭 (데몬 p.click: CDP Input.*), 2초 settle
+                              누를 점이 대상의 것이 아니면 그렇게 말한다: 상자 없음·화면 밖 → not_visible=1 (F-SELECTOR),
+                              다른 요소가 덮음 → F-OCCLUDED covering=<tag#id[role]> — --force-click 은 그 점을 그대로 누른다
   type <url> <ref|css> <txt>  일반 텍스트 입력 (p.type, 비밀번호 필드는 거부)
                               CSS로 해석되지 않는 셀렉터는 F-SELECTOR reason=invalid_selector (네트워크 실패가 아니다)
                               글자를 받지 않는 칸은 거부한다: not_editable=<tag>:<why> (F-SELECTOR)
                               value="…"(80단위) 뒤에 value_len= [value_cut=1] [typed_len=] [value_short=1]
-  check <url> <ref|css> [--off] [--wait-ms N]   체크박스/라디오를 원하는 상태로 맞춘다 (기본 on)
+  check <url> <ref|css> [--off] [--wait-ms N] [--force-click]   체크박스/라디오를 원하는 상태로 맞춘다 (기본 on)
+                              덮인 상자는 F-OCCLUDED covering= (clicks=0) — --force-click 은 그 점을 그대로 누른다
                               지금 상태를 먼저 읽고, 다를 때만 한 번 누르고, 다시 읽어 말한다
                               판정 줄: check=<on|off|mixed> want= changed= clicks= was= kind= [nav=1]
                               라디오를 끄는 것은 거부(radio_cannot_uncheck) — 라디오는 형제를 골라야 풀린다
@@ -879,9 +882,18 @@ case "${1:-}" in
     case "$ACT" in
       click)
         if [ "${1:-}" = "--" ]; then shift; fi
-        need_arg click 'ref|css' 'run.sh click <url> <ref|css>' "${1:-}"; REF=$1
+        need_arg click 'ref|css' 'run.sh click <url> <ref|css> [--force-click]' "${1:-}"; REF=$1
         shift
-        refuse_extra click "$@"
+        # --force-click: press the point even when the page says another element
+        # owns it (na9 46차 P-177, ported 2026-12-11). Without it a covered target
+        # is refused instead of silently pressing the cover.
+        FORCE=0
+        while [ $# -gt 0 ]; do
+          case "${1:-}" in
+            --force-click) FORCE=1; shift ;;
+            *) refuse_extra click "$@" ;;
+          esac
+        done
         REFJSON=$(jstr "$REF")
         ACTIONJS=$(cat <<JSEOF
   Object.assign(__EXTRA__, { target: ${REFJSON} });
@@ -894,9 +906,24 @@ case "${1:-}" in
   }, ${REFJSON});
   if (!__st) { __MISSING__ = 'selector_not_found'; }
   else {
-    const __r = await p.click(/^e\\d+$/.test(${REFJSON}) ? ${REFJSON} : { selector: ${REFJSON} });
-    __EXTRA__.clicked = __r.clicked || __st.tag;
-    await new Promise(r => setTimeout(r, 2000));
+    // P-193 (na9 48차, measured here 2026-12-11): the daemon refuses a press it
+    // cannot land — no box at the point (not_visible), another element on top
+    // (click_blocked), or the element left the page between the two reads
+    // (element_not_found). Each is a PAGE FACT and is named as one; before
+    // this the first two ended status=ok (a press at 0,0, or the cover's own
+    // handler running) and the third ended code=F-NET with the raw error.
+    try {
+      const __r = await p.click(/^e\\d+$/.test(${REFJSON}) ? ${REFJSON} : { selector: ${REFJSON} }, { force: ${FORCE} });
+      __EXTRA__.clicked = __r.clicked || __st.tag;
+      await new Promise(r => setTimeout(r, 2000));
+    } catch (e) {
+      const m = String((e && e.message) || e);
+      const mm = m.match(/^click_blocked:[^\n]*?covering=([^ \n]+)/);
+      if (/^click_blocked:/.test(m)) { __EXTRA__.covered = mm ? mm[1] : 'unknown'; }
+      else if (/^not_visible:/.test(m)) { __EXTRA__.notVisible = 1; }
+      else if (/^element_not_found:/.test(m)) { __MISSING__ = 'element_not_found'; }
+      else throw e;
+    }
   }
 JSEOF
         )
@@ -932,7 +959,12 @@ JSEOF
     // The facts the editable rule needs, read in the SAME round trip as the
     // password check: one page read, two rules, no second navigation window.
     return { type: String(e.type || '').toLowerCase(), ac: String(e.getAttribute('autocomplete') || '').toLowerCase(), tagId: e.getAttribute('data-pu-id') || null,
-      tag: String(e.tagName || '').toLowerCase(), disabled: e.disabled === true, readOnly: e.readOnly === true, contentEditable: e.isContentEditable === true };
+      tag: String(e.tagName || '').toLowerCase(), disabled: e.disabled === true, readOnly: e.readOnly === true, contentEditable: e.isContentEditable === true,
+      // na9 48차 (measured here 2026-12-11): a field with no box cannot take
+      // focus, so the insert goes to whatever had focus before it and the line
+      // blamed the page for clamping the value. The facts carry the box, and
+      // bin/type-field.mjs refuses it before anything is typed.
+      box: (() => { try { const r = e.getBoundingClientRect(); return (r.width > 0 && r.height > 0) ? 1 : 0; } catch (err) { return 1; } })() };
   }, ${REFJSON});
   const __td = __f ? __tf.typeTarget(__f) : null;
   if (!__f) { __MISSING__ = 'selector_not_found'; }
@@ -958,15 +990,16 @@ JSEOF
       check)
         # P-82 (na9 20차): the third lane P-74's sweep left behind — `check <url>`
         # used to end with the shell's `${1:?}` (exit 1, "line: 1: usage: …").
-        need_arg check 'ref|css' 'run.sh check <url> <ref|css> [--off] [--wait-ms N]' "${1:-}"; TARGET=$1
+        need_arg check 'ref|css' 'run.sh check <url> <ref|css> [--off] [--wait-ms N] [--force-click]' "${1:-}"; TARGET=$1
         shift
         # The wanted state and the re-read window are read here, before any
         # browser work: a typo in a flag must not mean two things in two places.
-        WANT=on; CKWAIT=400
+        WANT=on; CKWAIT=400; CKFORCE=0
         while [ $# -gt 0 ]; do
           case "${1:-}" in
             --off) WANT=off; shift ;;
             --on) WANT=on; shift ;;
+            --force-click) CKFORCE=1; shift ;;
             --wait-ms) [ $# -ge 2 ] || { echo "run.sh: check: --wait-ms 에 숫자가 필요하다" >&2; exit 2; }; CKWAIT=${2:-}; shift 2 ;;
             --wait-ms=*) CKWAIT=${1#--wait-ms=}; shift ;;
             *) echo "run.sh: check: 알 수 없는 옵션 $1" >&2; exit 2 ;;
@@ -994,8 +1027,20 @@ JSEOF
     __EXTRA__.ckRefused = String(__plan.reason || 'refused');
   } else {
     if (__plan.action === 'click') {
-      await p.click(/^e\\d+$/.test(${TARGETJSON}) ? ${TARGETJSON} : { selector: ${TARGETJSON} });
-      __clicks = 1;
+      // na9 48차 (measured here 2026-12-11): the same three refusals click has
+      // apply to this press — no box, another element on top, the box left the
+      // page. Each is a page fact, kept apart from "the page did not move".
+      try {
+        await p.click(/^e\\d+$/.test(${TARGETJSON}) ? ${TARGETJSON} : { selector: ${TARGETJSON} }, { force: ${CKFORCE} });
+        __clicks = 1;
+      } catch (e) {
+        const m = String((e && e.message) || e);
+        const mm = m.match(/^click_blocked:[^\n]*?covering=([^ \n]+)/);
+        if (/^click_blocked:/.test(m)) { __EXTRA__.ckRefused = 'occluded'; __EXTRA__.covered = mm ? mm[1] : 'unknown'; }
+        else if (/^not_visible:/.test(m)) { __EXTRA__.ckRefused = 'not_visible'; __EXTRA__.notVisible = 1; }
+        else if (/^element_not_found:/.test(m)) { __EXTRA__.ckRefused = 'element_not_found'; }
+        else throw e;
+      }
     }
     // The press may be answered by the page's own handler (a checkbox that
     // submits, an aria switch that re-renders): ask the page again, within the
@@ -1218,6 +1263,27 @@ EOF
     fi
     if [ -n "$MISSING" ]; then
       result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURLT"
+      exit 1
+    fi
+    # The press did not land, and the reason is a page fact (na9 48차, measured on
+    # this tree 2026-12-11). Two answers, because they ask for different next
+    # steps: something else owns the point (close it, or mean it with
+    # --force-click) / the target has no point at all (open the panel it sits in).
+    # Before this, the first two were `status=ok` and a press that reached the
+    # wrong element, and the third was code=F-NET with the raw engine text.
+    COVERED=$(jget "$META" covered)
+    NOTVIS=$(jget "$META" notVisible)
+    if [ -n "$COVERED" ] || [ -n "$NOTVIS" ]; then
+      CKLN=$(jget "$META" ckLine)
+      CKNAV2=$(jget "$META" nav)
+      [ -n "$CKNAV2" ] && CKLN="$CKLN nav=$CKNAV2"
+      if [ -n "$COVERED" ]; then
+        echo "run.sh: 다른 요소가 누를 점을 덮고 있다 (covering=$COVERED) — 아무것도 눌리지 않았다. 덮은 것을 닫거나, 의도적으로 그 점을 누르려면 --force-click" >&2
+        result_line "$ACT" fail F-OCCLUDED 0 none "url=$FINALURLT covering=$COVERED${CKLN:+ $CKLN}"
+        exit 1
+      fi
+      echo "run.sh: 대상에게 누를 상자가 없다 (display:none·접힌 패널·0×0) — 아무것도 눌리지 않았다. 그 요소가 든 메뉴·패널을 먼저 열라" >&2
+      result_line "$ACT" fail F-SELECTOR 0 none "url=$FINALURLT not_visible=1${CKLN:+ $CKLN}"
       exit 1
     fi
     # check: a refusal or a press that did not land the state is a failure that

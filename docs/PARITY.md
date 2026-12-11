@@ -1,4 +1,4 @@
-# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02, 21차 2026-12-02, 22차 2026-12-03, 23차 2026-12-03, 24·25차 2026-12-04, 26·27·28차 2026-12-05, 29·30차 2026-12-06)
+# Feature parity with na9's drops (10차 2026-11-29, 13차 2026-11-30, 14·15차 2026-11-30, 16차 2026-12-01, 17차 2026-12-01, 20차 2026-12-02, 21차 2026-12-02, 22차 2026-12-03, 23차 2026-12-03, 24·25차 2026-12-04, 26·27·28차 2026-12-05, 29·30차 2026-12-06, 42·94·99차 2026-12-10, 46·47·48차 2026-12-11)
 
 This tree is not na9's fork: it is a much smaller tree (`bin/run.sh` 684 lines
 vs their 2,662, `bin/cdp-daemon.mjs` 1,560 vs 6,513 before this port), and a
@@ -490,3 +490,58 @@ real defects reproduced here, and both are in the runner this tree runs every ti
 | 29차 `--popup-autoattach` documentation (README one place, `skills/pickle-ultra-browser/SKILL.md` EN 3 / KO 3) | This daemon has no popup-adoption machinery (28차's exclusion, unchanged): `grep autoattach bin/` = 0. The sentences document a flag that does not exist here |
 | their `config.env` (22 deleted lines), their README suite/environment totals (122 suites, 2,760 PASS), the `framespop`/`PU_TFP_*` rows | A user's own settings file, and their tree's measurements. This tree's numbers are its own, printed by its runner (`--json`) |
 | the `ai-gw` local commits and the two old consult conversations | Another repository and their account state, still a user decision |
+
+## 42·94·99차 drop (2026-12-10, `595d7e0`): four line-shape defects
+
+Recorded here after the fact (the commit shipped without a PARITY row): the
+`heredoc` suite (a backtick in an expanded heredoc body ran as a command — six
+comment lines in `MARKJS`), `text="…"`/`href=` escaping in the listing (a page's
+own words wrote `disabled=1`), `value="…"` escaping (a textarea's newline split
+the verdict line), and `url=` as one token (`bin/url-mask.mjs` `oneToken`,
+`pu_url_token`). Their patch is cumulative from `11ebd44` (5.17 MB); the four
+items were hand-wired, and each one is locked by a suite here: `heredoc` 6,
+`markline` 31, `typevalue` 35, `urlmask` + `portcases`.
+
+## 46~48차 drop (2026-12-10): one rule taken — the press says what it reached
+
+The three patches are cumulative from `11ebd44` again (46차 343 files +90,335
+−1,505; 47차 343 files +90,791; 48차 347 files +91,567 −1,505), so the per-round
+delta was read from the rounds' own item lists rather than by diffing patches
+against each other: 46차 executed P-184/P-185 and extended `judgment-vars`, 47차
+executed P-186 and reversed one `judgment-vars` rule, 48차 executed P-189 and
+fixed two defects its own live fixtures found. Every one of those items lands in
+a module **this tree does not have** — measured 2026-12-11: `bin/run.sh` is
+1,554 lines here against their ~4,700; `judgment-vars.mjs`, `detail-cut.mjs`,
+`url-cut.mjs`, `click-files.mjs`, `hit-label.mjs`, a `select` command, a
+ref-generation registry, and any frame/popup code (`grep frame_not_found bin/`
+= 0) are absent. What did apply is the defect class all three rounds circle: a
+press whose point is not the target, and the line that called that success.
+
+### 46~48차 — taken (measured on this tree before the change)
+
+| the class | what this tree did (2026-12-11) | what was taken | tests |
+|---|---|---|---|
+| a target with no box | `click '#hiddenlink'` (display:none) and `click '#zero'` (0×0) both ended **`status=ok`**: `getBoundingClientRect` is all zeros, so the press went to `(0,0)` | the point and its owner are read in ONE page round trip (`buildHitScript`); no box, or a centre outside the viewport, refuses with `not_visible` → run.sh `F-SELECTOR not_visible=1` and a sentence saying nothing was pressed. `rectOf`/`focus` refuse the same way, so `-f` scripts get it too | `features` click-no-box / click-zero; `portcases` typefield 80 (cases, offline) |
+| a point another element owns | `click '#under'` (a link under `div#cover`) ended **`status=ok`** and the cover's own handler ran else nothing — the caller could not tell | `document.elementFromPoint` at the centre; the target owns the point when the top element is the target, a descendant, a `<label>`/ancestor that owns it. Otherwise `click_blocked: covered covering=<tag#id[role]>` → run.sh **`F-OCCLUDED covering=`** (a new code, and the one `type-field.mjs` already named in its rationale). `--force-click` presses the point anyway (`click` and `check`) | `features` click-covered / click-force; `check` live-occluded / live-occluded-force |
+| a target that leaves the page mid-press | the daemon's `element_not_found` came out of the client as **`code=F-NET`** with 20 lines of raw engine text — a page fact reported as a network failure | the action's press is wrapped: `click_blocked` / `not_visible` / `element_not_found` each become their own named answer before anything else is judged | `check` generated-script + the live cases above |
+| a field that cannot take focus | `type '#hiddenfield' HELLO` on a display:none input ended **`status=ok value="" value_len=0 typed_len=5 value_short=1`** with the sentence \"페이지가 값을 0자로 줄였다 … 페이지 쪽 규칙이 잘랐고 우리가 잃은 것이 아니다\" — the page had cut nothing | `type`'s facts read carries `box`; `bin/type-field.mjs` refuses `box === 0` as `no_box` (`not_editable=input:no_box why=no_box`) BEFORE anything is typed, and keeps `<input type=hidden>` on its own answer (`input:hidden`) so the two cannot be confused | `portcases` typefield 80; `typelive` 16 (its `#hidden` is a real `type=hidden` field, and still says `input:hidden`) |
+
+The name in `covering=` is built in the daemon (`elName`, the escaping rule of
+na9 46차 P-176 / `hit-label.mjs`, re-written here in ~15 lines): whitespace,
+`"`, `\`, `=`, `%`, `[`/`]`, C0/DEL/C1 and astral characters are percent-encoded,
+so a page's own `id`/`role` cannot write a field or a second line. A cover with
+`pointer-events:none` is not a cover (the element behind it owns the point), and
+a closed shadow root / cross-origin frame — paths this tree has never had — is
+not judged by this rule.
+
+### 46~48차 — deliberately not taken
+
+| item | why not |
+|---|---|
+| 46차 P-184 (`tests/test-url-token.sh`, the click notes reached through `fake-daemon`) | The two notes it exercises are a popup target that never showed a document and `frame_not_ready: <url>` — this tree has neither. Its URL-token rule itself was already ported in 99차 (`595d7e0`), and its source locks pass here as they are: no raw `url=$URL` site (the four are `$URLT`), `pu_url_token` in `pu-config.sh`, `oneToken` in `url-mask.mjs`, `urlmask` + `portcases` green |
+| 46차 P-185 (`covering=` multi-character cut, `frame_not_ready` advice, the 80-character `entry_url` cap) | `detail-cut.mjs` / `url-cut.mjs` do not exist here, and nothing in this tree printed `covering=` before this round. The one `covering=` added here is a whole escaped name, never cut, so `detail_cut=`/`detail_cut_at=`/`detail_len=` would have nothing to declare; `entry_url=` is only a name in `url-mask.mjs`'s field list (never printed), and there are no frames to advise about |
+| 46차 `judgment-vars` extension, 47차 its reversal (“a declaration is not a value”) | `bin/judgment-vars.mjs` does not exist here. The rule it locks is right (`set -u` asks for a VALUE, not a bound name — measured in bash 5.2), so it was applied as a check instead of as a module: every `${VAR}` use in every `bin/*.sh` and `tests/*.sh` was compared with the assignments in that file, and nothing but env/sourced variables came out (`PICKLE_ULTRA_*`, `PU_*`, `TMPDIR`, `PWD`). No instance, so no linter |
+| 47차 P-186 (`fake-daemon` stand-ins for `partDiag`, `refState`, `extractScoped`, `clickFilesWhy`) | A stand-in for a branch this tree does not have is test-only growth: `shadowPartDiagnosis`, `refState`, `extractScoped` and `click-files.mjs` are absent (`grep` = 0). The three refusals it makes runnable are refusals of the larger fork |
+| 47차 `frame_not_found` two causes + the `press` branch | No frames (`grep frame_not_found bin/` = 0) and no `press` command in this tree (actions are `click`/`type`/`scroll`/`shot`/`extract`/`check`). The class it fixed — a page fact surfacing as `F-DETECT` with `url=` empty — is the third row of the table above, fixed in this tree's own action path |
+| 48차 P-189 (select/check ref guard, occluded detail) and 48차's own `atNow` / `ref_stale=detached` fixes | `select` does not exist here, and the ref-generation registry was declined in the 10차 round (P-17: “a stale ref cannot occur — `click()` re-lists and finds the target by `data-pu-id`”). This tree's ref IS the DOM lookup (`document.querySelector('[data-pu-id="e3"]')`), so there is no caller generation to compare with the tab's. The `check_hidden`-for-a-detached-node defect cannot happen here either: a node the page removed is not found at all → `checkPlan`'s `element_not_found`; `check_hidden` is only reachable for a node that IS in the document with no box, which is the truth |
+| 48차's `check` detail double-space fix, `chain-fields`/`dist`/`SKILL.md` upkeep | This tree's check line carries no detail field (`detail_cut` family absent), there is no `chain-fields.mjs` here (README field tables are hand-written and the `markline`/`urlmask` suites lock the lines that exist), and `dist/` is always rebuilt here with `bin/build-dist.mjs` (done for this round; `doctor` says all six bundles match) |

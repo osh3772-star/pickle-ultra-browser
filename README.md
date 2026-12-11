@@ -238,7 +238,7 @@ file that exists, is well-formed, and says nothing about the page.
 
 ### Check a box, don't toggle it (`check`)
 
-`bin/run.sh check <url> <ref|css-selector> [--off] [--wait-ms N]` puts a
+`bin/run.sh check <url> <ref|css-selector> [--off] [--wait-ms N] [--force-click]` puts a
 checkbox or radio in the state the caller wants and then **says what the page
 holds**: it reads the state first, presses only when it differs, and reads again
 within `--wait-ms` (default 400 ms). A command re-sent because its answer was
@@ -258,11 +258,49 @@ the box already there, a radio, a disabled or hidden control — is told so:
 | `not_checkable` | the target is not a checkbox/radio (`input[type=…]`, `select`, a `div` with no `role` from the checkable list) |
 | `check_disabled`, `check_hidden` | the control (or the box it was labelled through) is disabled, or has no layout box / `visibility:hidden` |
 | `verify_gone` | the element left the document between the read and the re-read |
+| `occluded` (F-OCCLUDED) | another element owns the box's centre (`covering=` names it, `clicks=0`); `--force-click` presses the point anyway |
 
 The rule lives in `bin/check-plan.mjs` (which elements count as checkable, what
 `mixed` means, which refusals win) so `tests/check-cases.mjs` runs it with no
 browser; the press itself is the daemon's ordinary `click()` (same hit test, same
 ref rule). A `<label for>` or a wrapping `<label>` is followed to its control.
+
+### A press that does not reach its target (`not_visible=1`, `covering=`, `--force-click`)
+
+A click presses the centre of the element's box, so the element has to have a box
+and has to own that point. Neither was asked before 2026-12-11, and both were
+measured on this tree as `status=ok` on a press that reached something else:
+
+```
+#link is display:none          → getBoundingClientRect is all zeros, the press goes to (0,0)
+#zero is a 0×0 button           → the same corner
+#under is under div#cover       → the cover's own handler runs, the line says ok
+```
+
+Now the page answers both questions in the read that also gives the point, and a
+refusal names the fact:
+
+```
+%%CHAIN%% lane=L1 mode=click status=fail code=F-SELECTOR … url=…/point not_visible=1 next=none
+%%CHAIN%% lane=L1 mode=click status=fail code=F-OCCLUDED … url=…/point covering=button#cover next=none
+```
+
+- `not_visible=1` — the element has no box (`display:none`, a collapsed panel, a
+  0×0 control) or its centre is outside the viewport. **Nothing was pressed.**
+  Open the menu/panel it sits in, then take a fresh `elements()`.
+- `covering=<tag#id[role]>` — another element owns the point, and that element is
+  named. Close or dismiss it, then press again. `--force-click` presses the point
+  anyway (for a cover the caller means to press); the page's own bytes in `id`
+  and `role` are percent-encoded, so a page cannot write a field or a second line.
+- The same rule covers `check`: a covered box is `F-OCCLUDED` with `covering=`
+  and `clicks=0`, and `check … --force-click` presses the point anyway.
+- A target that leaves the page between the two reads is `F-SELECTOR` (the
+  pre-press lookup) instead of `F-NET` with the engine's raw text.
+
+The press reaches its target when the element on top is the target, one of its
+descendants (a `span` inside a button, the input inside its `<label>`) or an
+ancestor that owns it (a `<label>`, a wrapper that forwards the click). A cover
+with `pointer-events:none` is not a cover: the point belongs to what is behind it.
 
 ### A field that cannot take text (`type` refuses it)
 
@@ -279,8 +317,13 @@ page never declared). The refusal is now named before anything is typed:
 ```
 
 `not_editable=` is `<tag>:<why>` — `input:disabled`, `input:readonly`,
-`input:checkbox`, `select`, `div`, `button` — and `why=` is one of `disabled`,
-`readonly`, `not_a_text_field`. The rule lives in `bin/type-field.mjs` (which
+`input:no_box`, `input:checkbox`, `select`, `div`, `button` — and `why=` is one of
+`disabled`, `readonly`, `no_box`, `not_a_text_field`. `no_box` is a field with no
+layout box (`display:none`, a collapsed panel): it cannot take focus, so the text
+would go nowhere (measured 2026-12-11: it ended `status=ok value="" value_short=1`
+and blamed the page for cutting a value it never received). `<input type=hidden>`
+keeps its own answer (`input:hidden`), because its box is missing by design.
+The rule lives in `bin/type-field.mjs` (which
 input types hold text, whether a contenteditable counts, what an unmeasured
 element means) so `tests/type-field-cases.mjs` runs it with no browser, and the
 sentence on stderr names the way out (`wait_for` the field, `check` a box,
@@ -354,7 +397,8 @@ that died is cleared before launch when its owner is gone — else every launch 
 | `F-EMPTY` | body under 100 characters | `builtin-browser` |
 | `F-AUTH` | login wall / password field / checkout entry point | `builtin-browser-vault`, or `ultra-vault-login` (exit 5) when the vault holds a credential for the host |
 | `F-TIMEOUT`, `F-NET` | the page never answered | `none` (retry or hand over) |
-| `F-SELECTOR` | the ref or CSS selector matched nothing — or the element cannot take text (`not_editable=<tag>:<why>`, a `type` refusal) | `none` |
+| `F-SELECTOR` | the ref or CSS selector matched nothing — or the element cannot take the action: `not_editable=<tag>:<why>` (a `type` refusal) or `not_visible=1` (no box / centre outside the viewport — nothing was pressed) | `none` |
+| `F-OCCLUDED` | the press would land on another element: `covering=<tag#id[role]>` names it and nothing was pressed. Close it, or press the point deliberately with `--force-click` | `none` |
 | `F-CHECK` | `check` could not leave the page in the requested state (`radio_cannot_uncheck`, `not_checkable`, `check_disabled`, `check_hidden`, `not_changed`) — the reason is on stderr and `clicks=` says whether anything was pressed | `none` (read the page, or hand the flow over) |
 | `F-DETECT` | the verdict engine failed (crash, empty or invalid JSON, unknown code) | `none` (report it; the page was not judged) |
 
@@ -818,6 +862,17 @@ Install configuration (sheet id, agent name) lives in
   with `at_end=1` / `fits=1`; `moved < scrolls` on stderr means those steps did
   nothing. A page that scrolls an inner container does not move the window, and
   the note says so instead of claiming the page ends there.
+- **A press says which element it reached (na9 48차, ported 2026-12-11).**
+  `click`/`check` read the point and the element that owns it in one round trip:
+  a target with no box (or whose centre is outside the viewport) is
+  `not_visible=1`, and a point another element owns is `F-OCCLUDED covering=` —
+  neither was the case before, when both ended `status=ok`. The judgment is
+  `document.elementFromPoint` in the page, so it is the browser's own hit test:
+  a cover with `pointer-events:none` is not a cover, a child or a `<label>` of
+  the target is not a cover, and a closed shadow root or a cross-origin frame —
+  paths this tree does not reach — has never been judged by this rule.
+  `--force-click` presses the point anyway. `type` refuses a field with no box
+  (`not_editable=input:no_box why=no_box`) before any text is sent.
 - Datacenter egress: Cloudflare Managed Challenge and many bot walls cannot be passed.
   Reported honestly as `F-BOT`/`F-IP`.
 - **Chromium sandbox**: the flag follows the host. `PU_CHROME_SANDBOX=auto` (default) uses

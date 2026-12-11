@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Point page</title></head>
+<body style="margin:0">
+<!-- na9 48차 (measured here 2026-12-11): a press that does not reach its target
+     used to answer status=ok. Each line below is one measured case, and each
+     records what the press did in a way the verdict line itself shows (the
+     address the tab ends on), so a test needs no second call to see it:
+       #link        a visible link to /after       (pressed: url=…/after)
+       #hiddenlink  a link with display:none       (no box: nothing can be pressed)
+       #zero        a 0x0 button                    (no box: nothing can be pressed)
+       #under       a link to /under under #cover   (the cover owns the point)
+       #cover       the overlay; its handler goes to /covered, so a press that
+                    reached the cover says so in the address the tab lands on
+       #cbcover     a checkbox under #cover         (the same, for `check`)
+       #hiddenfield a text input with display:none  (type: the text cannot reach it)
+       #vis         a text input that can take text -->
+<h1>Point page</h1>
+<p><a id="link" href="/after">Go</a></p>
+<p><a id="hiddenlink" href="/after" style="display:none">Hidden go</a></p>
+<button id="zero" style="width:0;height:0;padding:0;border:0;overflow:hidden">Zero</button>
+<input id="vis" placeholder="visible">
+<input id="hiddenfield" style="display:none" placeholder="hidden">
+<input id="cbcover" type="checkbox" style="position:absolute;left:10px;top:120px;z-index:-1">
+<a id="under" href="/under" style="position:absolute;left:10px;top:110px;z-index:-1">Under</a>
+<button id="cover" style="position:absolute;left:0;top:100px;width:400px;height:200px;background:rgba(0,0,255,.25)">Cover</button>
+<div id="out">nothing yet</div>
+<script>
+  // A press that reaches the cover moves the tab; a press that reaches #under
+  // moves it somewhere else. Both are visible in the verdict line's url=.
+  document.getElementById('cover').addEventListener('click', () => { location.href = '/covered'; });
+</script>
+</body></html>

@@ -648,6 +648,21 @@ const SNAPSHOT_SCRIPT = `(() => {
     cap: ${MAX_SNAPSHOT_ELEMENTS} };
 })()`;
 
+// What the page answers about the point a press would land on (na9 48차, measured
+// here 2026-12-11). Measured on this tree before the rule: three presses that did
+// not reach their target, each reported `status=ok`:
+//   * a link with display:none — getBoundingClientRect is all zeros, so the centre
+//     was (0,0) and the press went to whatever sits in the top-left corner;
+//   * a 0×0 button — same zeros, same corner;
+//   * a link whose centre a `div#cover` owns — the press landed on
+//     the cover (the cover's own handler ran) and the line still said `status=ok`.
+// Playwright refuses the first two ("element is not visible") and reports the third
+// as an intercepted click; a caller cannot tell from `status=ok` that its button was
+// never pressed, and for a pay/submit step that is the expensive mistake. So the
+// point is judged where it is measured: no box → `not_visible`, a different element
+// on top → `click_blocked: covered covering=<name>`, and `--force-click` is the
+// explicit way past the second one. The name is escaped in elName() below so a page
+// cannot write a field or a second line with its own id.
 function buildRectScript(ref) {
   const lookup = ref.id
     ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')`
@@ -657,15 +672,86 @@ function buildRectScript(ref) {
     if (!el) return null;
     el.scrollIntoViewIfNeeded ? el.scrollIntoViewIfNeeded() : el.scrollIntoView({ block: 'center' });
     const rect = el.getBoundingClientRect();
-    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2),
+      box: (rect.width > 0 && rect.height > 0) ? 1 : 0 };
   })()`;
+}
+
+// buildHitScript(ref): the same point, plus what the page says is really on top of
+// it. One round trip for both answers, so a page that moves between two reads
+// cannot be judged from one read and pressed from another.
+function buildHitScript(ref) {
+  const lookup = ref.id
+    ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')`
+    : `document.querySelector(${JSON.stringify(ref.selector)})`;
+  return `(() => {
+    const el = ${lookup};
+    if (!el) return null;
+    el.scrollIntoViewIfNeeded ? el.scrollIntoViewIfNeeded() : el.scrollIntoView({ block: 'center' });
+    const rect = el.getBoundingClientRect();
+    const out = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2),
+      w: Math.round(rect.width), h: Math.round(rect.height),
+      box: (rect.width > 0 && rect.height > 0) ? 1 : 0 };
+    if (!out.box) return out;
+    let top = null;
+    try { top = (el.ownerDocument || document).elementFromPoint(out.x, out.y); } catch (e) { top = null; }
+    if (!top) { out.point = 'outside'; return out; }
+    // The press reaches the target when the top element is the target, one of its
+    // descendants (a span inside a button, the input inside its label) or an
+    // ancestor that owns it (a label, a wrapper that forwards the click).
+    const owns = (a, b) => {
+      if (!a || !b) return false;
+      try { if (a === b || a.contains(b) || b.contains(a)) return true; } catch (e) {}
+      let la = null, lb = null;
+      try { la = a.closest ? a.closest('label') : null; } catch (e) {}
+      try { lb = b.closest ? b.closest('label') : null; } catch (e) {}
+      if (la && (la === b || la.contains(b))) return true;
+      if (lb && (lb === a || lb.contains(a))) return true;
+      return false;
+    };
+    out.related = owns(el, top) ? 1 : 0;
+    out.topTag = String(top.tagName || '').toLowerCase();
+    out.topId = String(top.id == null ? '' : top.id).slice(0, 80);
+    try { out.topRole = String((top.getAttribute && top.getAttribute('role')) || '').slice(0, 40); } catch (e) { out.topRole = ''; }
+    return out;
+  })()`;
+}
+
+// The name a refusal gives an element: `tag#id[role]`, with every byte a
+// space-separated field cannot carry percent-encoded (na9 46차 P-176; the rule is
+// theirs, the escape is the same one url-mask.mjs oneToken applies). A page's own
+// id can otherwise write `reason=ok` or a second line into the verdict line.
+function elName(tag, id, role) {
+  const tok = (s) => {
+    let out = '';
+    for (const c of String(s == null ? '' : s)) {
+      const k = c.charCodeAt(0);
+      const waste = k < 32 || k === 127 || (k >= 128 && k <= 159) || (k >= 55296 && k <= 57343)
+        || c.trim() === '' || '"\\=%[]'.indexOf(c) >= 0;
+      if (!waste) { out += c; continue; }
+      try { out += k > 127 ? encodeURIComponent(c) : '%' + k.toString(16).toUpperCase().padStart(2, '0'); }
+      catch (e) { out += '%EF%BF%BD'; }
+    }
+    return out;
+  };
+  const t = String(tag || '').toLowerCase() || 'element';
+  const i = id ? '#' + tok(id) : '';
+  const r = role ? '[' + tok(role) + ']' : '';
+  return t + i + r;
 }
 
 function buildFocusScript(ref) {
   const lookup = ref.id
     ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')`
     : `document.querySelector(${JSON.stringify(ref.selector)})`;
-  return `(() => { const el = ${lookup}; if (!el) return false; el.focus(); return true; })()`;
+  return `(() => {
+    const el = ${lookup};
+    if (!el) return { found: 0 };
+    const rect = el.getBoundingClientRect();
+    const box = (rect.width > 0 && rect.height > 0) ? 1 : 0;
+    if (box) { try { el.focus(); } catch (e) {} }
+    return { found: 1, box: box };
+  })()`;
 }
 
 // --- Challenge detect + wait (2026-11-27) ---
@@ -1075,18 +1161,45 @@ class PUPage {
     if (!rect || typeof rect.x !== 'number' || typeof rect.y !== 'number') {
       throw new Error('element_not_found: ' + refLabel(ref) + ' is not on the page anymore - take a fresh elements()');
     }
+    if (!rect.box) {
+      throw new Error('not_visible: ' + refLabel(ref) + ' has no box (display:none, a collapsed panel, or a zero-sized control) - nothing was pressed; open the menu/panel it sits in, then take a fresh elements()');
+    }
     return rect;
   }
-  async click(ref) {
-    const rect = await this.rectOf(ref);
-    await this.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
-    await this.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
-    return { clicked: refLabel(ref), x: rect.x, y: rect.y };
+  // click(ref, opts): press the point the page reports for this element — after
+  // the page has said that point belongs to the element. `opts.force` skips the
+  // second question (the caller means to press whatever is on top) and is the
+  // `--force-click` escape on the verdict line.
+  async click(ref, opts = {}) {
+    const r = parseRef(ref);
+    const hit = await this.evaluate(buildHitScript(r));
+    if (!hit || typeof hit.x !== 'number' || typeof hit.y !== 'number') {
+      throw new Error('element_not_found: ' + refLabel(ref) + ' is not on the page anymore - take a fresh elements()');
+    }
+    if (!hit.box) {
+      throw new Error('not_visible: ' + refLabel(ref) + ' has no box (display:none, a collapsed panel, or a zero-sized control) - nothing was pressed; open the menu/panel it sits in, then take a fresh elements()');
+    }
+    if (hit.point === 'outside') {
+      throw new Error('not_visible: ' + refLabel(ref) + ' sits outside the viewport at (' + hit.x + ',' + hit.y + ') - nothing was pressed; scroll the region it lives in, then take a fresh elements()');
+    }
+    if (!hit.related && !(opts && opts.force)) {
+      const cover = elName(hit.topTag, hit.topId, hit.topRole);
+      throw new Error('click_blocked: covered covering=' + cover +
+        ' - another element is on top of ' + refLabel(ref) + ' at its centre; nothing was pressed. Close or dismiss it, then take a fresh elements(); --force-click presses the point anyway');
+    }
+    await this.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: hit.x, y: hit.y, button: 'left', clickCount: 1 });
+    await this.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: hit.x, y: hit.y, button: 'left', clickCount: 1 });
+    const out = { clicked: refLabel(ref), x: hit.x, y: hit.y };
+    if (hit.related === 0) { out.forced = 1; out.covering = elName(hit.topTag, hit.topId, hit.topRole); }
+    return out;
   }
   async focus(ref) {
     const r = parseRef(ref);
-    const ok = await this.evaluate(buildFocusScript(r));
-    if (!ok) throw new Error('element_not_found: ' + refLabel(ref) + ' is not on the page anymore - take a fresh elements()');
+    const f = await this.evaluate(buildFocusScript(r));
+    if (!f || !f.found) throw new Error('element_not_found: ' + refLabel(ref) + ' is not on the page anymore - take a fresh elements()');
+    if (!f.box) {
+      throw new Error('not_visible: ' + refLabel(ref) + ' has no box (display:none, a collapsed panel, or a zero-sized control) - it cannot take focus, so no text would reach it; open the menu/panel it sits in, then take a fresh elements()');
+    }
     return { focused: refLabel(ref) };
   }
   async dispatchKey(def, modifiers, type) {

@@ -104,6 +104,51 @@ else
   no click-handler "run.sh click exited $rc"
 fi
 
+# --- click: the point a press lands on (na9 48차, ported 2026-12-11) ----------
+# Measured on this tree before the rule: a target with no box was pressed at
+# (0,0) and a covered target was pressed through the cover, both `status=ok`.
+# A press that cannot reach its target is now a named page fact. Each landing is
+# visible in the verdict line itself: the address the tab ends on.
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#hiddenlink'); rc=$?
+case "$out" in
+  *'status=fail'*'code=F-SELECTOR'*'not_visible=1'*) ok click-no-box 'a target with display:none is refused, not pressed at 0,0' ;;
+  *) no click-no-box "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#zero'); rc=$?
+case "$out" in
+  *'status=fail'*'not_visible=1'*) ok click-zero 'a 0x0 target is refused the same way' ;;
+  *) no click-zero "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#link'); rc=$?
+case "$out" in
+  *'status=ok'*'/after'*) ok click-visible 'the visible link is pressed and the tab moves' ;;
+  *) no click-visible "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#under'); rc=$?
+case "$out" in
+  *'status=fail'*'code=F-OCCLUDED'*'/point'*'covering=button#cover'*) ok click-covered 'a covered target is refused, the cover is named, nothing moved' ;;
+  *) no click-covered "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
+# --force-click is the explicit way past the refusal: the point is pressed, and
+# the address proves what that reached (the cover, not the target).
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#under' --force-click); rc=$?
+case "$out" in
+  *'status=ok'*'/covered'*) ok click-force '--force-click presses the point it was told to' ;;
+  *) no click-force "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
+# type: a field with no box cannot take focus, so nothing is typed and the line
+# says which field shape refused it (this used to end ok with "the page cut it").
+out=$(runv bash "$TREE/bin/run.sh" type "$BASE/point" '#hiddenfield' 'HELLO'); rc=$?
+case "$out" in
+  *'status=fail'*'code=F-SELECTOR'*'not_editable=input:no_box'*) ok type-no-box 'a display:none field is refused before typing' ;;
+  *) no type-no-box "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
 # --- scroll on a tall page --------------------------------------------------
 out=$(bash "$TREE/bin/run.sh" scroll "$BASE/tall" 3 2>/dev/null); rc=$?
 s=$(bash "$TREE/bin/run.sh" -f /dev/stdin 2>/dev/null <<JS

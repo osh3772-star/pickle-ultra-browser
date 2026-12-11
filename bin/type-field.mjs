@@ -17,14 +17,25 @@
 //
 // What a refusal is
 //   facts = what the page says about the element, read before anything is typed:
-//     { tag, type, disabled, readOnly, contentEditable }
+//     { tag, type, disabled, readOnly, contentEditable, box }
 //   `typeTarget(facts)` returns either { ok: true } or
 //     { ok: false, reason, token }
-//   reason  disabled | readonly | not_a_text_field
-//   token   what to print after not_editable= — `<tag>:disabled`, `<tag>:readonly`,
-//           or `<tag>` / `<tag>:<type>` for a control that does not take text.
+//   reason  no_box | disabled | readonly | not_a_text_field
+//   token   what to print after not_editable= — `<tag>:no_box`, `<tag>:disabled`,
+//           `<tag>:readonly`, or `<tag>` / `<tag>:<type>` for a control that does
+//           not take text.
 //   The token carries no value, no name and no text from the page: a refusal is
 //   printed to stdout and lands in logs.
+//
+// `box: 0` → reason `no_box` (na9 48차, measured here 2026-12-11)
+//   A field with no layout box cannot take focus, so Input.insertText goes to
+//   whatever had focus before it. Measured on this tree: `type '#hiddenfield'
+//   HELLO` on a display:none input ended `status=ok value="" value_len=0
+//   typed_len=5 value_short=1` with the sentence "페이지가 값을 0자로
+//   줄였다 … 페이지 쪽 규칙이 잘랐고 우리가 잃은 것이 아니다" — the page had cut
+//   nothing; the press never reached the field. `box` is only read when the page
+//   measured it (`undefined` = not measured, which keeps every hand-built facts
+//   object in the cases and the three scoped paths answering as they did).
 //
 // What is deliberately NOT a refusal
 //   * a target whose facts are missing (no tag): an unknown element is not called
@@ -45,7 +56,7 @@ export const TEXT_INPUT_TYPES = new Set([
   'date', 'datetime-local', 'month', 'week', 'time', 'color', 'range',
 ]);
 
-export const REASONS = ['disabled', 'readonly', 'not_a_text_field'];
+export const REASONS = ['no_box', 'disabled', 'readonly', 'not_a_text_field'];
 
 const low = (v) => String(v == null ? '' : v).toLowerCase().trim();
 
@@ -53,6 +64,14 @@ export function typeTarget(facts) {
   const f = facts && typeof facts === 'object' ? facts : {};
   const tag = low(f.tag);
   if (!tag) return { ok: true, unmeasured: 1 };
+  // `<input type=hidden>` has no box BY DESIGN, so "no box" is not news and must
+  // not mask the answer: the field's kind is what it is (`input:hidden`). The
+  // same word is kept for the collapsed/display:none case only.
+  if (tag === 'input' && low(f.type) === 'hidden') return { ok: false, reason: 'not_a_text_field', token: 'input:hidden' };
+  // `no_box`, not `hidden`: `<input type=hidden>` is a different answer
+  // (`not_a_text_field`, token `input:hidden`), and one word for both would
+  // leave a caller unable to tell a page's own hidden field from a collapsed one.
+  if (f.box === 0) return { ok: false, reason: 'no_box', token: tag + ':no_box' };
   if (f.disabled === true || f.disabled === 1) return { ok: false, reason: 'disabled', token: tag + ':disabled' };
   if (f.readOnly === true || f.readOnly === 1) return { ok: false, reason: 'readonly', token: tag + ':readonly' };
   if (f.contentEditable === true || f.contentEditable === 1) return { ok: true, contentEditable: 1 };
@@ -70,6 +89,7 @@ export function typeTarget(facts) {
 // miss; this says what to do instead. Never quotes the page.
 export function typeNote(result) {
   if (!result || result.ok) return '';
+  if (result.reason === 'no_box') return '입력할 수 없는 필드 (' + result.token + ') — 화면에 상자가 없다(display:none·접힌 패널): 글자가 그 칸에 닿지 않는다. 그 칸을 보이게 하는 조작(click)을 먼저 하라';
   if (result.reason === 'disabled') return '입력할 수 없는 필드 (' + result.token + ') — disabled 다: 활성화되기를 wait_for로 기다리거나, 그 칸을 채우는 다른 조작을 찾으라';
   if (result.reason === 'readonly') return '입력할 수 없는 필드 (' + result.token + ') — 읽기 전용이다: 값은 페이지가 정한다. 값을 바꾸려면 그 칸을 여는 조작(click)을 쓰라';
   return '입력할 수 없는 필드 (' + result.token + ') — 글자를 받는 칸이 아니다: <select>는 select, 체크박스·라디오는 check, 링크·버튼은 click';

@@ -76,6 +76,13 @@ const ROUTES = {
   '/typed-field':     { status: 200, file: 'typed-field.html' },
   // P-52 (na9 16차): a link target longer than the listing's width.
   '/href-long':       { status: 200, file: 'href-long.html' },
+  // na9 48차 (ported 2026-12-11): the point a press would land on — a visible
+  // target, one with no box, and one whose centre another element owns. The
+  // three landing pages exist so a press that went somewhere says so.
+  '/point':           { status: 200, file: 'point.html' },
+  '/after':           { status: 200, file: 'normal.html' },
+  '/under':           { status: 200, file: 'normal.html' },
+  '/covered':         { status: 200, file: 'normal.html' },
 };
 
 const server = createServer((req, res) => {

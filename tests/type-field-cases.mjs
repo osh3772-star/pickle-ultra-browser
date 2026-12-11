@@ -60,8 +60,23 @@ eq(typeTarget({ tag: 'span' }).reason, 'not_a_text_field', 'refuse:span');
 eq(typeTarget({ tag: 'a' }).token, 'a', 'token:a');
 check(typeTarget({ tag: 'div', contentEditable: false }).ok === false, 'refuse:div-not-editable', 'false is not true');
 
+// ---- 2b. no box is a refusal, and it is the FIRST one (na9 48차, 2026-12-11) --
+// Measured on this tree: `type '#hiddenfield' HELLO` on a display:none input
+// ended status=ok with "the page cut it to 0" — the text never reached the field
+// because a field with no box cannot take focus. The page's own measurement
+// (`box: 0`) refuses it before anything is typed, ahead of the state reasons: a
+// hidden disabled field is unreachable for the more basic reason.
+eq(typeTarget({ tag: 'input', type: 'text', box: 0 }).reason, 'no_box', 'refuse:no-box');
+eq(typeTarget({ tag: 'input', type: 'text', box: 0 }).token, 'input:no_box', 'token:no-box');
+eq(typeTarget({ tag: 'textarea', box: 0 }).token, 'textarea:no_box', 'token:no-box-textarea');
+// `<input type=hidden>` keeps its own answer: the two words must not merge.
+eq(typeTarget({ tag: 'input', type: 'hidden' }).token, 'input:hidden', 'token:type-hidden-not-no-box');
+check(typeTarget({ tag: 'input', type: 'text', box: 0, disabled: true }).reason === 'no_box', 'box-before-disabled', 'no box comes first');
+check(typeTarget({ tag: 'input', type: 'text', box: 1 }).ok === true, 'accept:box-1', 'a measured box changes nothing');
+check(typeTarget({ tag: 'input', type: 'text', box: undefined }).ok === true, 'accept:box-unknown', 'an unmeasured box is not a refusal');
+
 // ---- 3. the token is printable ---------------------------------------------
-for (const r of [typeTarget({ tag: 'input', type: 'text', readOnly: true }), typeTarget({ tag: 'input', type: 'checkbox' }), typeTarget({ tag: 'div' })]) {
+for (const r of [typeTarget({ tag: 'input', type: 'text', readOnly: true }), typeTarget({ tag: 'input', type: 'checkbox' }), typeTarget({ tag: 'div' }), typeTarget({ tag: 'input', type: 'text', box: 0 })]) {
   check(/^[a-z0-9:._-]+$/.test(r.token), 'token:clean:' + r.token, 'one field, no space/quote');
 }
 
@@ -79,13 +94,15 @@ const nr = typeNote(typeTarget({ tag: 'input', type: 'text', readOnly: true }));
 check(nr.indexOf('읽기 전용') >= 0, 'note:readonly', '');
 const nn = typeNote(typeTarget({ tag: 'input', type: 'checkbox' }));
 check(nn.indexOf('check') >= 0 && nn.indexOf('click') >= 0, 'note:not-a-text-field', 'points at check/click');
+const nh = typeNote(typeTarget({ tag: 'input', type: 'text', box: 0 }));
+check(nh.indexOf('display:none') >= 0 && nh.indexOf('click') >= 0, 'note:no-box', 'names the way to open it');
 eq(typeNote({ ok: true }), '', 'note:none-on-success');
 eq(typeNote(null), '', 'note:none-on-null');
-for (const r of [{ reason: 'disabled', token: 'input:disabled' }, { reason: 'readonly', token: 'input:readonly' }, { reason: 'not_a_text_field', token: 'div' }]) {
+for (const r of [{ reason: 'no_box', token: 'input:no_box' }, { reason: 'disabled', token: 'input:disabled' }, { reason: 'readonly', token: 'input:readonly' }, { reason: 'not_a_text_field', token: 'div' }]) {
   const t = typeNote(r);
   check(/\n/.test(t) === false, 'note:one-line:' + r.reason, 'no newline in a stderr sentence');
 }
-eq(REASONS.length, 3, 'reason-vocabulary');
+eq(REASONS.length, 4, 'reason-vocabulary');
 
 // ---- answer ---------------------------------------------------------------
 console.log('type-field-cases: ' + NP + ' PASS / ' + NF + ' FAIL');
