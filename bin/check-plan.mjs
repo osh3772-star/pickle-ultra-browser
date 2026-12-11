@@ -111,9 +111,14 @@ export function checkableKind(facts) {
   return '';
 }
 
-// The state the page reports, in the same three words the verdict line uses.
+// The state the page reports, in the same words the verdict line uses.
+//   'none' — nothing was read back: a refusal before any press (na9 49차 P-195,
+//            measured here 2026-12-11: `check '#nope'` printed `check=off` for a
+//            control that does not exist, a state nobody read).
+//   'gone' — the node left the document (a null read).
 export function stateWord(facts) {
   if (!facts) return 'gone';
+  if (facts.found === 0) return 'none';
   if (facts.checked) return 'on';
   if (facts.mixed) return 'mixed';
   return 'off';
@@ -198,10 +203,16 @@ export function checkFactsScript(target) {
 }
 
 // The verdict line's fields, built from what the page last reported.
-//   check=<on|off|mixed> want=<on|off> changed=<0|1> clicks=<n> was=<on|off|mixed>
+//   check=<on|off|mixed|none|gone> want=<on|off> changed=<0|1> clicks=<n> was=…
 //   kind=<checkbox|radio|switch|…> native=<0|1> mixed=<0|1> aria=<0|1>
+// `check=` says what the page HOLDS after the command. A refusal before any press
+// read no state of a control to report (`none`); `was=` still carries what was
+// read. See stateWord().
 export function checkFields(plan, after, clicks) {
-  const state = stateWord(after);
+  // A refusal before any press read no state of a control to report, even when
+  // the facts did name one (`was=` still carries it): `check=` is what the
+  // command left the page holding.
+  const state = (plan && plan.ok === 0) ? 'none' : stateWord(after);
   const changed = plan && plan.already ? 0 : (clicks > 0 && (state === plan.want) ? 1 : 0);
   const f = {
     check: state, want: (plan && plan.want) || '',
@@ -228,7 +239,9 @@ export function checkLine(f) {
 // press did not land the state — the verdict line's fields are for the caller).
 export function checkSummary(f) {
   const parts = [];
-  parts.push(f.check === 'on' ? 'checked' : (f.check === 'mixed' ? 'indeterminate' : 'unchecked'));
+  const word = f.check === 'on' ? 'checked' : (f.check === 'mixed' ? 'indeterminate'
+    : (f.check === 'off' ? 'unchecked' : 'no state was read'));
+  parts.push(word);
   if (!f.clicks) parts.push(f.check === 'on' || f.check === 'mixed' || f.check === 'off' ? 'already in that state' : '');
   else parts.push('pressed once');
   const tail = parts.filter(Boolean).join(', ');

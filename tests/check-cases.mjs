@@ -98,6 +98,9 @@ eq(checkVerify({ found: 0 }, 'on').reason, 'verify_gone', 'verify: gone is its o
 eq(stateWord(factsOf({ checked: 1 })), 'on', 'stateWord: on');
 eq(stateWord(factsOf({ checked: 0, mixed: 1 })), 'mixed', 'stateWord: mixed');
 eq(stateWord(null), 'gone', 'stateWord: gone');
+// na9 49차 P-195 (ported 2026-12-11): a control that was never found has no state
+// to report — `off` was a reading that did not happen.
+eq(stateWord({ found: 0 }), 'none', 'stateWord: nothing read is none, not off');
 eq(checkableKind(factsOf({})), 'checkbox', 'kind: native checkbox');
 eq(checkableKind(factsOf({ tag: 'div', type: '', role: 'alert' })), '', 'kind: a loud div is not a box');
 
@@ -188,6 +191,12 @@ eq(runPage(checkFactsScript('#nope'), { els: {} }).found, 0, 'page: missing elem
   ok('summary: says already in that state', checkSummary(f2).indexOf('already in that state') >= 0, checkSummary(f2));
   const failed = checkFields(checkPlan(factsOf({ checked: 0 }), 'on'), factsOf({ checked: 0 }), 1);
   eq([failed.check, failed.changed, failed.clicks], ['off', 0, 1], 'fields: a press that did not land is changed=0');
+  // A refusal before any press: nothing was left in a state, so check= says none
+  // (was= still carries what the facts named).
+  const refused = checkFields(checkPlan({ found: 0 }, 'on'), { found: 0 }, 0);
+  eq([refused.check, refused.clicks, refused.was], ['none', 0, ''], 'fields: a refusal before pressing says check=none');
+  const dis = checkFields(checkPlan(factsOf({ disabled: 1 }), 'on'), factsOf({ disabled: 1 }), 0);
+  eq([dis.check, dis.was], ['none', 'off'], 'fields: a disabled box is check=none with was=off');
 }
 
 console.log(`\ncheck cases: ${PASS} PASS / ${FAIL} FAIL`);

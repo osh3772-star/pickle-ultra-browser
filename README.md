@@ -246,9 +246,12 @@ lost therefore converges; a `click` on a box whose state is unknown either flips
 a correct box wrong or clicks twice and lands back where it started — the shape
 where "agree to the terms" costs something.
 
-The verdict line carries `check=<on|off|mixed> want= changed=<0|1> clicks=<n>
+The verdict line carries `check=<on|off|mixed|none|gone> want= changed=<0|1> clicks=<n>
 was= kind= native= aria= mixed=` and `nav=1` when the press loaded a new document
-(a same-document `pushState` does not count). A caller that must not press —
+(a same-document `pushState` does not count). `check=` is what the page holds after
+the command: `none` means a refusal before any press read no state to report
+(`was=` still carries what was read) and `gone` means the node left the document
+during the re-read. A caller that must not press —
 the box already there, a radio, a disabled or hidden control — is told so:
 `clicks=0` is the proof, and a refusal ends the command with a name instead:
 
@@ -873,6 +876,19 @@ Install configuration (sheet id, agent name) lives in
   paths this tree does not reach — has never been judged by this rule.
   `--force-click` presses the point anyway. `type` refuses a field with no box
   (`not_editable=input:no_box why=no_box`) before any text is sent.
+- **The pressed point must reach the target (na9 49차 P-191, ported
+  2026-12-11).** The point tried first is the box centre, but the press counts
+  as reaching the element only when the thing painted there is the element, its
+  content, or the control its own `<label>` operates — being an *ancestor* of
+  the target is no longer enough. When the centre does not reach it, the
+  element's own line boxes are tried in order and the first point that does
+  reach it is the point pressed: an inline link wrapping onto two lines used to
+  be pressed in the empty space beside its second line (the `<p>` took the
+  click, the tab did not move, the line said `status=ok`), and a checkbox whose
+  own `<label for=…>` paints over it used to be refused as covered although a
+  press on that label operates the box. When no point of the element's own
+  reaches it, the refusal is what it was and `covering=` names what is painted
+  at the centre.
 - Datacenter egress: Cloudflare Managed Challenge and many bot walls cannot be passed.
   Reported honestly as `F-BOT`/`F-IP`.
 - **Chromium sandbox**: the flag follows the host. `PU_CHROME_SANDBOX=auto` (default) uses

@@ -141,6 +141,17 @@ case "$out" in
   *) no click-force "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
 esac
 
+# The point pressed must reach the target (na9 49차 P-191, ported 2026-12-11):
+# #wrapped is a link laid out on two lines, its box union's centre is the empty
+# space beside the second line, and document.elementFromPoint answers the <p>
+# there. The old ancestor pass called that paragraph a pass and pressed it —
+# status=ok, tab on /point. The press now moves onto the link's own first line.
+out=$(runv bash "$TREE/bin/run.sh" click "$BASE/point" '#wrapped'); rc=$?
+case "$out" in
+  *'status=ok'*'/hit-wrapped'*) ok click-wrapped 'a two-line link is pressed on its own line, not beside it' ;;
+  *) no click-wrapped "rc=$rc $(printf '%s' "$out" | tail -1)" ;;
+esac
+
 # type: a field with no box cannot take focus, so nothing is typed and the line
 # says which field shape refused it (this used to end ok with "the page cut it").
 out=$(runv bash "$TREE/bin/run.sh" type "$BASE/point" '#hiddenfield' 'HELLO'); rc=$?

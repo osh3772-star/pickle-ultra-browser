@@ -198,6 +198,27 @@ else
   no live-occluded-force "rc=$RC line=$L"
 fi
 
+# 10. The box's own <label for=…> is NOT a cover (na9 49차 P-191, ported
+#     2026-12-11): pressing the label operates the box, so the press reaches it.
+#     Measured before the rule: refused as F-OCCLUDED covering=label#labelfor.
+OUT=$(ck "$P" '#agree'); RC=$?; L=$(line_of "$OUT")
+if [ "$RC" = 0 ] && printf '%s' "$L" | grep -q 'check=on want=on changed=1 clicks=1'; then
+  ok live-under-label "a box under its own label is pressed through the label"
+else
+  no live-under-label "rc=$RC line=$L err=$(head -2 "$T/err.txt" | tr '\n' ' ')"
+fi
+
+# 11. A target that names nothing (na9 49차 P-195, ported 2026-12-11): the line
+#     used to claim `check=off` for a control that does not exist, and the
+#     sentence talked about a state instead of the missing target.
+OUT=$(ck "$U" '#nope'); RC=$?; L=$(line_of "$OUT")
+if [ "$RC" = 1 ] && printf '%s' "$L" | grep -q 'code=F-SELECTOR' && printf '%s' "$L" | grep -q 'check=none' \
+   && grep -q '아무것도 가리키지 않는다' "$T/err.txt"; then
+  ok live-notfound "nothing matched: F-SELECTOR, check=none, the sentence says so"
+else
+  no live-notfound "rc=$RC line=$L err=$(head -2 "$T/err.txt" | tr '\n' ' ')"
+fi
+
 echo "test-check: PASS=$NP FAIL=$NF SKIP=$NS"
 [ "$NF" -eq 0 ] || exit 1
 exit 0

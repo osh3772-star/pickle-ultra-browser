@@ -1051,7 +1051,7 @@ JSEOF
       await new Promise(r => setTimeout(r, 50));
       let __f2 = null;
       try { __f2 = await p.checkFacts(${TARGETJSON}); } catch (e) { __f2 = null; }
-      if (!__f2 || !__f2.found) { __v = { ok: 0, reason: 'verify_gone', state: 'gone' }; break; }
+      if (!__f2 || !__f2.found) { __f = null; __v = { ok: 0, reason: 'verify_gone', state: 'gone' }; break; }
       __f = __f2; __v = __cm.checkVerify(__f, ${WANTJSON});
     }
     if (__clicks === 1 && !__v.ok) __EXTRA__.ckRefused = String(__v.reason || 'not_changed');
@@ -1300,7 +1300,15 @@ EOF
           element_not_found|verify_gone) CKCODE=F-SELECTOR ;;
           *) CKCODE=F-CHECK ;;
         esac
-        echo "run.sh: check — $CKREF: 페이지가 요청한 상태를 쥐고 있지 않다 ($CKREF, kind=$(jget "$META" ckKind) was=$(jget "$META" ckWas))" >&2
+        # The two refusals that ask for fresh refs say so in their own words (na9 49차
+        # P-195, measured here 2026-12-11): both used to read "페이지가 요청한 상태를
+        # 쥐고 있지 않다 (element_not_found, kind= was=)" — a statement about a state,
+        # with two empty fields, for a box that was not found at all.
+        case "$CKREF" in
+          element_not_found) echo "run.sh: check — 그 ref/셀렉터가 아무것도 가리키지 않는다 (check=none) — 새 open/elements 로 ref를 받거나 셀렉터를 고쳐라" >&2 ;;
+          verify_gone) echo "run.sh: check — 확인 중에 대상이 문서에서 사라졌다 (check=gone, 클릭은 있었다) — 새 open/elements 로 ref를 받아라" >&2 ;;
+          *) echo "run.sh: check — $CKREF: 페이지가 요청한 상태를 쥐고 있지 않다 ($CKREF, kind=$(jget "$META" ckKind) was=$(jget "$META" ckWas))" >&2 ;;
+        esac
         result_line "$ACT" fail "$CKCODE" "$NCHARS" none "url=$FINALURLT $CKLN"
         exit 1
       fi

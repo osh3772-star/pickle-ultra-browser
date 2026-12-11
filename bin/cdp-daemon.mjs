@@ -677,9 +677,38 @@ function buildRectScript(ref) {
   })()`;
 }
 
-// buildHitScript(ref): the same point, plus what the page says is really on top of
-// it. One round trip for both answers, so a page that moves between two reads
-// cannot be judged from one read and pressed from another.
+// buildHitScript(ref): the point a press must land on, plus what the page says is
+// really on top of it. One round trip for both answers, so a page that moves
+// between two reads cannot be judged from one read and pressed from another.
+//
+// The rule is na9 49차 P-191 (measured on this tree 2026-12-11): the point tried
+// first is the box centre, but a press only counts as reaching the element when
+// the thing painted there IS the element (or its content, or the control its own
+// <label> operates). The 48차 port allowed any ANCESTOR that contains the target,
+// and that pass hid a false success this tree can reproduce: an inline link
+// wrapping onto two lines has a union box whose centre is beside the second line,
+// where the <p> paints — the old rule called the paragraph 'ancestor', allowed the
+// press, and the line said `clicked=a#wrapped` while the paragraph received it
+// (fixture /point '#wrapped': box 199x36, centre (110,360) answers p#wrapP, tab
+// stayed on /point with status=ok). So:
+//   * 'ancestor' is gone as a pass — an ancestor painted at the point means the
+//     element is not painted there;
+//   * when the centre does not reach the element, the element's OWN line boxes
+//     (getClientRects, at most 8) are tried in order and the first point that does
+//     reach it is the point that is pressed (that same link: the press moves onto
+//     its first line and the tab moves);
+//   * the element's own <label> (a wrapping one, or a `for=` one elsewhere —
+//     `el.labels`, which the DOM relationship does not show as containment)
+//     operates it, so a press on that label is a press that reaches the box.
+//     Measured here before the rule: a checkbox whose label paints over it was
+//     refused `F-OCCLUDED covering=label#labelfor` even though pressing the label
+//     toggles the box — a false refusal of the control's own label;
+//   * a shadow host that holds the element's root paints the element's own
+//     content; nothing else about shadow trees is judged here (this tree's refs
+//     and selectors are the top document's, so an element INSIDE a root cannot be
+//     named — measured: a light-DOM link in a slot is answered as itself).
+// When no point reaches it, the answer is the refusal it was before — the centre,
+// and what is painted there.
 function buildHitScript(ref) {
   const lookup = ref.id
     ? `document.querySelector('[${ELEMENT_ID_ATTR}="' + ${JSON.stringify(ref.id)} + '"]')`
@@ -693,27 +722,56 @@ function buildHitScript(ref) {
       w: Math.round(rect.width), h: Math.round(rect.height),
       box: (rect.width > 0 && rect.height > 0) ? 1 : 0 };
     if (!out.box) return out;
-    let top = null;
-    try { top = (el.ownerDocument || document).elementFromPoint(out.x, out.y); } catch (e) { top = null; }
-    if (!top) { out.point = 'outside'; return out; }
-    // The press reaches the target when the top element is the target, one of its
-    // descendants (a span inside a button, the input inside its label) or an
-    // ancestor that owns it (a label, a wrapper that forwards the click).
-    const owns = (a, b) => {
-      if (!a || !b) return false;
-      try { if (a === b || a.contains(b) || b.contains(a)) return true; } catch (e) {}
-      let la = null, lb = null;
-      try { la = a.closest ? a.closest('label') : null; } catch (e) {}
-      try { lb = b.closest ? b.closest('label') : null; } catch (e) {}
-      if (la && (la === b || la.contains(b))) return true;
-      if (lb && (lb === a || lb.contains(a))) return true;
+    const at = (x, y) => { try { return (el.ownerDocument || document).elementFromPoint(x, y); } catch (e) { return null; } };
+    // Does a press on the element painted there reach el?
+    const owns = (hit) => {
+      if (!hit) return false;
+      try {
+        if (hit === el) return true;
+        if (typeof el.contains === 'function' && el.contains(hit)) return true;
+        // the shadow host of a root that holds el paints el's own content
+        let n = el;
+        while (n && typeof n.getRootNode === 'function') {
+          const root = n.getRootNode();
+          if (!root || !root.host) break;
+          if (root.host === hit) return true;
+          n = root.host;
+        }
+        // el's own <label> (for= or wrapping) operates el
+        let labels = [];
+        try { labels = el.labels ? Array.from(el.labels) : []; } catch (e) { labels = []; }
+        for (let i = 0; i < labels.length; i++) {
+          const L = labels[i];
+          if (L && (L === hit || (typeof L.contains === 'function' && L.contains(hit)))) return true;
+        }
+      } catch (e) {}
       return false;
     };
-    out.related = owns(el, top) ? 1 : 0;
-    out.topTag = String(top.tagName || '').toLowerCase();
-    out.topId = String(top.id == null ? '' : top.id).slice(0, 80);
-    try { out.topRole = String((top.getAttribute && top.getAttribute('role')) || '').slice(0, 40); } catch (e) { out.topRole = ''; }
-    return out;
+    const name = (n) => {
+      if (!n) return out;
+      out.topTag = String(n.tagName || '').toLowerCase();
+      out.topId = String(n.id == null ? '' : n.id).slice(0, 80);
+      try { out.topRole = String((n.getAttribute && n.getAttribute('role')) || '').slice(0, 40); } catch (e) { out.topRole = ''; }
+      return out;
+    };
+    const cen = at(out.x, out.y);
+    if (!cen) { out.point = 'outside'; return out; }
+    if (owns(cen)) { out.related = 1; return out; }
+    // The centre is not the element's: try its own line boxes, in order.
+    let rects = [];
+    try { rects = el.getClientRects ? el.getClientRects() : []; } catch (e) { rects = []; }
+    for (let i = 0; i < rects.length && i < 8; i++) {
+      const r = rects[i];
+      if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+      const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+      if (x === out.x && y === out.y) continue;
+      const h2 = at(x, y);
+      if (!h2 || !owns(h2)) continue;
+      out.x = x; out.y = y; out.at = 'line' + (i + 1); out.related = 1;
+      return out;
+    }
+    out.related = 0;
+    return name(cen);
   })()`;
 }
 

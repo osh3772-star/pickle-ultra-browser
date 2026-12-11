@@ -83,6 +83,9 @@ const ROUTES = {
   '/after':           { status: 200, file: 'normal.html' },
   '/under':           { status: 200, file: 'normal.html' },
   '/covered':         { status: 200, file: 'normal.html' },
+  '/hit-wrapped':     { status: 200, file: 'normal.html' },
+  '/hit-slotted':     { status: 200, file: 'normal.html' },
+  '/hit-inner':       { status: 200, file: 'normal.html' },
 };
 
 const server = createServer((req, res) => {

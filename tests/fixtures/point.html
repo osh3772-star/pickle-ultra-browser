@@ -24,9 +24,40 @@
 <a id="under" href="/under" style="position:absolute;left:10px;top:110px;z-index:-1">Under</a>
 <button id="cover" style="position:absolute;left:0;top:100px;width:400px;height:200px;background:rgba(0,0,255,.25)">Cover</button>
 <div id="out">nothing yet</div>
+<!-- na9 49차 P-191 (measured here 2026-12-11): the point tried first must REACH the
+     element — the box centre can be a point the element does not paint.
+       #wrapped  a link that wraps onto a second, shorter line: the centre of the
+                 200x40 union is beside the second line, where the <p> is painted
+                 (pressing there presses the paragraph — a false success)
+       #agree    a checkbox under its own <label for=…>: the label owns the point,
+                 and a press on it operates the box (so it is NOT a cover)
+       x-heart   a custom element whose open shadow root draws the button
+       x-slot    a custom element that slots a light-DOM link -->
+<p id="wrapP" style="position:absolute;left:10px;top:340px;width:200px;margin:0;font:16px/20px sans-serif">
+  <a id="wrapped" href="/hit-wrapped">A wrapped inline link that runs onto a</a>
+</p>
+<label id="labelfor" for="agree" style="position:absolute;left:20px;top:460px;width:180px;height:30px;display:block;background:rgba(0,255,0,.15)">I agree</label>
+<input id="agree" type="checkbox" style="position:absolute;left:100px;top:468px;z-index:-1">
+<x-heart id="heart" style="position:absolute;left:10px;top:500px;display:block"></x-heart>
+<x-slot style="position:absolute;left:10px;top:560px;display:block"><a id="slotted" href="/hit-slotted">slotted link</a></x-slot>
 <script>
   // A press that reaches the cover moves the tab; a press that reaches #under
   // moves it somewhere else. Both are visible in the verdict line's url=.
   document.getElementById('cover').addEventListener('click', () => { location.href = '/covered'; });
+  customElements.define('x-heart', class extends HTMLElement {
+    constructor() {
+      super();
+      const r = this.attachShadow({ mode: 'open' });
+      r.innerHTML = '<button id="inner" style="width:120px;height:32px">inner</button>';
+      r.getElementById('inner').addEventListener('click', () => { location.href = '/hit-inner'; });
+    }
+  });
+  customElements.define('x-slot', class extends HTMLElement {
+    constructor() {
+      super();
+      const r = this.attachShadow({ mode: 'open' });
+      r.innerHTML = '<div style="padding:4px"><slot></slot></div>';
+    }
+  });
 </script>
 </body></html>
