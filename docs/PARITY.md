@@ -511,7 +511,7 @@ against each other: 46차 executed P-184/P-185 and extended `judgment-vars`, 47�
 executed P-186 and reversed one `judgment-vars` rule, 48차 executed P-189 and
 fixed two defects its own live fixtures found. Every one of those items lands in
 a module **this tree does not have** — measured 2026-12-11: `bin/run.sh` is
-1,554 lines here against their ~4,700; `judgment-vars.mjs`, `detail-cut.mjs`,
+1,557 lines here against their four thousand and more; `judgment-vars.mjs`, `detail-cut.mjs`,
 `url-cut.mjs`, `click-files.mjs`, `hit-label.mjs`, a `select` command, a
 ref-generation registry, and any frame/popup code (`grep frame_not_found bin/`
 = 0) are absent. What did apply is the defect class all three rounds circle: a
