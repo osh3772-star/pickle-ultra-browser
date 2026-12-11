@@ -688,9 +688,9 @@ function buildRectScript(ref) {
 // and that pass hid a false success this tree can reproduce: an inline link
 // wrapping onto two lines has a union box whose centre is beside the second line,
 // where the <p> paints — the old rule called the paragraph 'ancestor', allowed the
-// press, and the line said `clicked=a#wrapped` while the paragraph received it
-// (fixture /point '#wrapped': box 199x36, centre (110,360) answers p#wrapP, tab
-// stayed on /point with status=ok). So:
+// press, and the verdict line said `status=ok` with the tab still on /point while
+// the paragraph received the click (fixture /point '#wrapped': box 199x36, centre
+// (110,360) answers p#wrapP). So:
 //   * 'ancestor' is gone as a pass — an ancestor painted at the point means the
 //     element is not painted there;
 //   * when the centre does not reach the element, the element's OWN line boxes
